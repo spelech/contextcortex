@@ -4,16 +4,14 @@ import hashlib
 import json
 import logging
 import os
-import re
 import threading
+import time
 from collections import OrderedDict
 from typing import Any, Dict, List, Optional, Sequence, Set, Tuple
 
 from openai import OpenAI
 
-from app.services.database import get_db_connection
 from app.services.database.connection import get_chat_model, get_embedding_db_config
-from app.services.diagnostic_error_terms import _STOP_WORDS, identifier_parts, is_data_value_token
 from app.services.expanded_search import (
     ExpandedSearchOutcome,
     RRF_K,
@@ -22,32 +20,24 @@ from app.services.expanded_search import (
     run_expanded_code_search,
     should_auto_expand_search_query,
 )
+from app.services.expansion_heuristic import (
+    DEFAULT_MAX_QUERIES,
+    MIN_EXPANSION_QUERIES,
+    _expand_with_heuristic,
+    _extract_clause_tokens,
+    _score_tokens_against_corpus,
+    _split_report_clauses,
+    _stem_token,
+    build_corpus_key_nouns_query,
+    expand_report_with_corpus_heuristic,
+)
 from app.services.llm_client import create_chat_completion, get_llm_call_stats, get_llm_extra_headers
 
 logger = logging.getLogger("contextcortex.query_expansion")
 
-DEFAULT_MAX_QUERIES = 6
-MIN_EXPANSION_QUERIES = 3
 MAX_EXPANSION_QUERIES = 6
 _EXPANSION_CACHE_MAX = 256
-_MAX_CORPUS_TOKENS = 24
-
-_URL_RE = re.compile(r"https?://\S+")
-_WORD_TOKEN_RE = re.compile(r"[A-Za-z][A-Za-z0-9_-]*")
-
-_CLAUSE_SPLIT_MARKERS = (
-    ";", ":", ", but ", ", however ", ", whereas ", ", except ", ", unless ", ", while ", ", when ",
-    " but ", " however ", " whereas ", " unless ", " except ", " instead of ", " only when ", " when ",
-)
-
-_EXPANSION_STOP_WORDS = _STOP_WORDS | frozenset({
-    "all", "and", "any", "are", "bug", "but", "can", "checked", "did", "didn", "does", "doesn",
-    "don", "else", "enabled", "disabled", "for", "get", "has", "hasn", "had", "how", "its", "label",
-    "labels", "not", "now", "off", "one", "our", "out", "over", "per", "see", "set", "she", "that",
-    "the", "their", "them", "then", "there", "these", "they", "this", "those", "ticket", "toggle",
-    "two", "ui", "url", "user", "via", "was", "wasn", "way", "were", "what", "who", "why", "won",
-    "yes", "yet", "you", "your",
-})
+DEFAULT_EXPANSION_CACHE_TTL_SECONDS = 300.0
 
 _SYSTEM_PROMPT = (
     "Rewrite this plain-language bug report as 3 to 6 short search queries in source-code concepts. "
@@ -65,12 +55,19 @@ _ROUND2_SYSTEM_PROMPT = (
     "Return ONLY a JSON array of 2 to 4 short plain-word strings (each 3 to 10 words)."
 )
 
-_EXPANSION_CACHE: "OrderedDict[Tuple[str, str, str, int], Tuple[List[str], str]]" = OrderedDict()
+_EXPANSION_CACHE: "OrderedDict[Tuple[str, str, str, int], Tuple[List[str], str, float]]" = OrderedDict()
 _LOGGED_LLM_FAILURES: Set[str] = set()
 _CACHE_LOCK = threading.Lock()
-_TEST_PATH_PATTERNS = (
-    "%/test/%", "%/tests/%", "%/testdata/%", "%/test_data/%", "%/fixtures/%", "%tests.cs", "%test.py", "%.test.%",
-)
+
+
+def _get_cache_ttl_seconds() -> float:
+    raw = os.getenv("EXPANSION_CACHE_TTL_SECONDS")
+    if raw is None or not raw.strip():
+        return DEFAULT_EXPANSION_CACHE_TTL_SECONDS
+    try:
+        return max(0.0, float(raw))
+    except ValueError:
+        return DEFAULT_EXPANSION_CACHE_TTL_SECONDS
 
 
 def clear_expansion_cache() -> None:
@@ -81,17 +78,26 @@ def clear_expansion_cache() -> None:
 
 
 def _cache_get(key: Tuple[str, str, str, int]) -> Optional[Tuple[List[str], str]]:
+    ttl = _get_cache_ttl_seconds()
+    if ttl <= 0.0:
+        return None
+    now = time.monotonic()
     with _CACHE_LOCK:
         val = _EXPANSION_CACHE.get(key)
         if val is not None:
-            _EXPANSION_CACHE.move_to_end(key)
-            return list(val[0]), val[1]
+            queries, source, ts = val
+            if (now - ts) < ttl:
+                _EXPANSION_CACHE.move_to_end(key)
+                return list(queries), source
+            _EXPANSION_CACHE.pop(key, None)
     return None
 
 
 def _cache_set(key: Tuple[str, str, str, int], queries: List[str], source: str) -> None:
+    if _get_cache_ttl_seconds() <= 0.0:
+        return
     with _CACHE_LOCK:
-        _EXPANSION_CACHE[key] = (list(queries), source)
+        _EXPANSION_CACHE[key] = (list(queries), source, time.monotonic())
         _EXPANSION_CACHE.move_to_end(key)
         while len(_EXPANSION_CACHE) > _EXPANSION_CACHE_MAX:
             _EXPANSION_CACHE.popitem(last=False)
@@ -110,22 +116,6 @@ def _log_llm_failure(chat_model: str, stage: str, exc: Exception) -> None:
         logger.warning(msg)
     else:
         logger.info(msg)
-
-
-def _stem_token(token: str) -> str:
-    """Lightweight O(1) English inflection stemmer for corpus symbol matching."""
-    t = token.lower()
-    if len(t) > 5 and t.endswith("ies"):
-        return t[:-3]
-    if len(t) > 4 and t.endswith("y") and t[-2] not in "aeiou":
-        return t[:-1]
-    if len(t) > 5 and t.endswith("ing"):
-        return t[:-3]
-    if len(t) > 4 and t.endswith("ed"):
-        return t[:-2]
-    if len(t) > 4 and t.endswith("es") and not t.endswith(("ses", "zes")):
-        return t[:-1]
-    return t[:-1] if (len(t) > 3 and t.endswith("s") and not t.endswith("ss")) else t
 
 
 def _strip_list_marker(line: str) -> str:
@@ -266,187 +256,6 @@ def expand_round2_with_llm(
         return None
 
 
-def _split_report_clauses(report_text: str) -> List[str]:
-    """Splits a plain-language report into sentence and contrast/condition clauses."""
-    cleaned = _URL_RE.sub(" ", report_text or "")
-    for ch in ("#", "*", "`", ">"):
-        cleaned = cleaned.replace(ch, " ")
-
-    sentences: List[str] = []
-    for raw_line in cleaned.splitlines():
-        line = " ".join(raw_line.split())
-        if not line:
-            continue
-        start = 0
-        for idx, ch in enumerate(line):
-            if ch in ".!?" and (idx + 1 == len(line) or line[idx + 1].isspace()):
-                seg = line[start:idx].strip()
-                if seg:
-                    sentences.append(seg)
-                start = idx + 1
-        tail = line[start:].strip()
-        if tail:
-            sentences.append(tail)
-
-    clauses: List[str] = []
-    for sent in sentences:
-        parts = [sent]
-        for marker in _CLAUSE_SPLIT_MARKERS:
-            next_parts: List[str] = []
-            for p in parts:
-                low = p.lower()
-                pos = 0
-                while True:
-                    hit = low.find(marker, pos)
-                    if hit < 0:
-                        seg = p[pos:].strip(" ,;:-")
-                        if seg:
-                            next_parts.append(seg)
-                        break
-                    seg = p[pos:hit].strip(" ,;:-")
-                    if seg:
-                        next_parts.append(seg)
-                    pos = hit + len(marker)
-            parts = next_parts
-        clauses.extend(parts)
-    return clauses
-
-
-def _extract_clause_tokens(clause: str) -> List[str]:
-    """Extracts lowercase domain candidate tokens from a clause, dropping stop words and data values."""
-    out: List[str] = []
-    seen = set()
-    for raw in _WORD_TOKEN_RE.findall(clause or ""):
-        if is_data_value_token(raw):
-            continue
-        pieces = identifier_parts(raw) if ("_" in raw or "-" in raw or any(c.isupper() for c in raw[1:])) else [raw.lower()]
-        for tok in pieces:
-            low = tok.lower().strip()
-            if len(low) < 3 or low in _EXPANSION_STOP_WORDS or is_data_value_token(low):
-                continue
-            if low not in seen:
-                seen.add(low)
-                out.append(low)
-    return out
-
-
-def _score_tokens_against_corpus(tokens: Sequence[str], repo: Optional[str]) -> Tuple[int, Dict[str, Tuple[int, int]]]:
-    """Returns (total_ast_symbols, {token: (code_df, noise_df)}) from ast_symbols & indexed_files."""
-    unique = list(OrderedDict.fromkeys(tokens))[:_MAX_CORPUS_TOKENS]
-    if not unique:
-        return 0, {}
-    stems = [_stem_token(t) for t in unique]
-    test_expr = " OR ".join("LOWER(REPLACE(filepath, '\\', '/')) LIKE ?" for _ in _TEST_PATH_PATTERNS)
-
-    try:
-        with get_db_connection() as conn:
-            where_repo = " WHERE repo = ?" if repo else ""
-            repo_params = [repo] if repo else []
-            total_syms = int(conn.execute(f"SELECT COUNT(*) FROM ast_symbols{where_repo}", repo_params).fetchone()[0] or 0)
-            if total_syms == 0:
-                return 0, {}
-
-            sym_cols: List[str] = []
-            sym_params: List[Any] = []
-            for idx, stem in enumerate(stems):
-                pat = f"%{stem}%"
-                sym_cols.append(
-                    f"SUM(CASE WHEN (LOWER(name) LIKE ? OR LOWER(full_symbol) LIKE ?) AND NOT ({test_expr}) THEN 1 ELSE 0 END) AS p_{idx}"
-                )
-                sym_params.extend([pat, pat, *_TEST_PATH_PATTERNS])
-                sym_cols.append(
-                    f"SUM(CASE WHEN (LOWER(name) LIKE ? OR LOWER(full_symbol) LIKE ?) AND ({test_expr}) THEN 1 ELSE 0 END) AS t_{idx}"
-                )
-                sym_params.extend([pat, pat, *_TEST_PATH_PATTERNS])
-            sym_params.extend(repo_params)
-            sym_row = conn.execute(f"SELECT {', '.join(sym_cols)} FROM ast_symbols{where_repo}", sym_params).fetchone()
-
-            file_cols: List[str] = []
-            file_params: List[Any] = []
-            for idx, stem in enumerate(stems):
-                pat = f"%{stem}%"
-                file_cols.append(
-                    f"SUM(CASE WHEN LOWER(filepath) LIKE ? AND doc_type = 'code' AND NOT ({test_expr}) THEN 1 ELSE 0 END) AS fc_{idx}"
-                )
-                file_params.extend([pat, *_TEST_PATH_PATTERNS])
-                file_cols.append(
-                    f"SUM(CASE WHEN LOWER(filepath) LIKE ? AND (doc_type != 'code' OR ({test_expr})) THEN 1 ELSE 0 END) AS fd_{idx}"
-                )
-                file_params.extend([pat, *_TEST_PATH_PATTERNS])
-            file_params.extend(repo_params)
-            file_row = conn.execute(f"SELECT {', '.join(file_cols)} FROM indexed_files{where_repo}", file_params).fetchone()
-    except Exception as exc:
-        logger.debug(f"Corpus token frequency lookup skipped: {exc}")
-        return 0, {}
-
-    stats: Dict[str, Tuple[int, int]] = {}
-    for idx, tok in enumerate(unique):
-        prod_sym = int((sym_row[idx * 2] if sym_row else 0) or 0)
-        test_sym = int((sym_row[idx * 2 + 1] if sym_row else 0) or 0)
-        code_file = int((file_row[idx * 2] if file_row else 0) or 0)
-        doc_file = int((file_row[idx * 2 + 1] if file_row else 0) or 0)
-        stats[tok] = (prod_sym + code_file, test_sym + doc_file)
-    return total_syms, stats
-
-
-def _expand_with_heuristic(report_text: str, repo: Optional[str], max_queries: int) -> List[str]:
-    """Splits a plain-language report by sentence/clause and keeps corpus-backed code concepts."""
-    clauses = _split_report_clauses(report_text)
-    clause_tokens = [_extract_clause_tokens(c) for c in clauses]
-    all_tokens = list(OrderedDict.fromkeys(tok for toks in clause_tokens for tok in toks))
-    if not all_tokens:
-        fallback = " ".join((report_text or "").split())[:120]
-        return [fallback] if fallback else []
-
-    total_syms, df_stats = _score_tokens_against_corpus(all_tokens, repo=repo)
-    kept_set = set(all_tokens)
-    if total_syms > 0 and df_stats:
-        pruned = {
-            tok for tok in all_tokens
-            if (code_df := df_stats.get(tok, (0, 0))[0]) > 0
-            and not (code_df <= 1 and df_stats.get(tok, (0, 0))[1] >= 3)
-        }
-        if len(pruned) >= 2:
-            kept_set = pruned
-
-    def _token_priority(tok: str) -> Tuple[int, int]:
-        code_df, noise_df = df_stats.get(tok, (0, 0))
-        return (1 if code_df > 0 else 0, code_df - noise_df)
-
-    ranked_tokens = sorted([t for t in all_tokens if t in kept_set], key=_token_priority, reverse=True)
-    queries: List[str] = []
-    seen_sets: List[frozenset] = []
-
-    def _add_query(tokens: Sequence[str]) -> None:
-        clean = list(OrderedDict.fromkeys(tokens))[:8]
-        if not clean or len(queries) >= max_queries:
-            return
-        sig = frozenset(clean)
-        if sig in seen_sets:
-            return
-        seen_sets.append(sig)
-        queries.append(" ".join(clean))
-
-    for toks in clause_tokens:
-        surviving = [t for t in toks if t in kept_set]
-        if len(surviving) >= 2:
-            _add_query(surviving)
-
-    if len(ranked_tokens) >= 2:
-        _add_query(ranked_tokens[:6])
-
-    if len(queries) < min(MIN_EXPANSION_QUERIES, max_queries) and len(ranked_tokens) >= 4:
-        mid = len(ranked_tokens) // 2
-        _add_query(ranked_tokens[: max(3, mid)])
-        _add_query(ranked_tokens[mid:])
-        if len(queries) < min(MIN_EXPANSION_QUERIES, max_queries):
-            _add_query([ranked_tokens[0], ranked_tokens[-1], *ranked_tokens[1:3]])
-
-    if not queries:
-        _add_query(ranked_tokens or all_tokens)
-    return queries[:max_queries]
-
-
 def expand_report_to_code_queries(
     report_text: str,
     repo: Optional[str] = None,
@@ -479,13 +288,16 @@ def expand_report_to_code_queries(
 
 
 __all__ = [
+    "DEFAULT_EXPANSION_CACHE_TTL_SECONDS",
     "DEFAULT_MAX_QUERIES",
     "ExpandedSearchOutcome",
     "RRF_K",
     "_stem_token",
     "area_key_for_path",
+    "build_corpus_key_nouns_query",
     "clear_expansion_cache",
     "expand_report_to_code_queries",
+    "expand_report_with_corpus_heuristic",
     "expand_round2_with_llm",
     "extract_evidence_line",
     "run_expanded_code_search",

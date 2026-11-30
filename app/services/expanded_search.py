@@ -9,6 +9,14 @@ from dataclasses import dataclass, field
 from typing import Any, Callable, Dict, List, Optional, Sequence, Set, Tuple
 
 from app.services.diagnostic_error_terms import _STOP_WORDS, identifier_parts, is_data_value_token
+from app.services.expansion_areas import (
+    _EVIDENCE_STOP_WORDS,
+    _build_areas_with_per_query_slots,
+    _diversify_by_area,
+    _norm_rel_path,
+    area_key_for_path,
+    extract_evidence_line,
+)
 from app.services.query_router import classify_query_intent
 from app.services.search_ranking import cap_results_per_file
 from app.services.stack_trace_parser import (
@@ -19,17 +27,10 @@ from app.services.vector_store.base import VectorSearchResult
 logger = logging.getLogger("contextcortex.expanded_search")
 
 RRF_K = 60
-_MAX_EVIDENCE_CHARS = 160
 _MAX_ROUND2_QUERIES = 4
 _ROUND1_SYMBOL_TOP_N = 20
 _HEURISTIC_R2_RRF_WEIGHT = 0.5
 
-_EVIDENCE_STOP_WORDS = _STOP_WORDS | frozenset({
-    "all", "and", "any", "are", "bug", "but", "can", "did", "does", "for", "get", "has", "had",
-    "how", "its", "not", "now", "off", "one", "our", "out", "per", "see", "set", "that", "the",
-    "their", "them", "then", "there", "these", "they", "this", "those", "two", "via", "was",
-    "were", "what", "who", "why", "yes", "yet", "you", "your",
-})
 _SYMBOL_BOILERPLATE = _EVIDENCE_STOP_WORDS | frozenset({
     "abstract", "async", "base", "class", "controller", "convert", "default", "dto", "entity",
     "enumerable", "handler", "helper", "impl", "interface", "internal", "manager", "model",
@@ -52,16 +53,6 @@ _AUTO_EXPAND_SYMPTOM_MARKERS = (
     " missing ", " wrong ", " fails ", " broken ", " not show", " never ", " only when ",
     " empty ", " shows ", " visible ", " pops ",
 )
-_BOILERPLATE_PREFIXES = ("using ", "import ", "from ", "package ", "namespace ", "#include", "export {")
-_DECL_PREFIXES = (
-    "public class ", "private class ", "internal class ", "protected class ", "class ",
-    "public interface ", "interface ", "public struct ", "struct ", "def ", "async def ",
-    "function ", "export function ", "export class ", "export const ",
-)
-_LOGIC_MARKERS = (
-    "if ", "if(", "else", "return ", "where", "remove", "exclude", "filter", "contains",
-    "==", "!=", "&&", "||", "=>", "throw ", "raise ", "switch", "case ",
-)
 
 
 @dataclass
@@ -73,6 +64,7 @@ class ExpandedSearchOutcome:
     areas: List[Dict[str, Any]]
     source: str = "heuristic"
     expansion: Dict[str, str] = field(default_factory=lambda: {"round1": "heuristic", "round2": "skipped"})
+    query_debug: List[Dict[str, Any]] = field(default_factory=list)
 
 
 def _simple_stem(token: str) -> str:
@@ -119,61 +111,6 @@ def should_auto_expand_search_query(query: str, scope: str = "all") -> bool:
     if len(words) >= 20 or sentence_ends >= 2:
         return True
     return any(m in f" {text.lower()} " for m in _AUTO_EXPAND_SYMPTOM_MARKERS)
-
-
-def _norm_rel_path(payload: Dict[str, Any]) -> str:
-    raw = str(payload.get("rel_path") or payload.get("path") or payload.get("filepath") or "").replace("\\", "/")
-    return (raw.split("://", 1)[1] if "://" in raw else raw).lstrip("/")
-
-
-def area_key_for_path(rel_path: str) -> str:
-    norm = (rel_path or "").replace("\\", "/").lstrip("/")
-    if "://" in norm:
-        norm = norm.split("://", 1)[1].lstrip("/")
-    parts = [p for p in norm.split("/") if p]
-    return "(root)" if len(parts) <= 1 else "/".join(parts[:-1])
-
-
-def extract_evidence_line(content: str, matched_queries: Sequence[str]) -> str:
-    """Selects one concise, high-signal executable code line from a chunk as evidence for an area."""
-    if not content:
-        return ""
-    q_terms = {tok for q in matched_queries for tok in identifier_parts(q) if len(tok) >= 3 and tok not in _EVIDENCE_STOP_WORDS}
-    best_line, best_score, first_non_empty = "", -999, ""
-    for raw_line in content.splitlines():
-        line = " ".join(raw_line.strip().split())
-        if not line:
-            continue
-        if not first_non_empty:
-            first_non_empty = line
-        if line in ("{", "}", ");", "};", "]", "),") or line.startswith(("//", "/*", "*", "*/")):
-            continue
-        low = line.lower()
-        if low.startswith(_BOILERPLATE_PREFIXES):
-            continue
-        parts = set(identifier_parts(line))
-        overlap = sum(1 for t in q_terms if t in parts or (len(t) >= 5 and t in low))
-        is_decl = low.startswith(_DECL_PREFIXES)
-        has_logic = any(m in low for m in _LOGIC_MARKERS)
-        score = (overlap * 3) + (4 if has_logic else 0) - (8 if is_decl and not has_logic else 0)
-        if score > best_score:
-            best_score, best_line = score, line
-    chosen = best_line or first_non_empty
-    return (chosen[: _MAX_EVIDENCE_CHARS - 3].rstrip() + "...") if len(chosen) > _MAX_EVIDENCE_CHARS else chosen
-
-
-def _diversify_by_area(items: List[Any], area_fn: Callable[[Any], str], limit: int, max_per_area: int = 2) -> List[Any]:
-    safe_limit, cap = max(1, int(limit or 5)), max(1, int(max_per_area or 2))
-    primary, overflow, counts = [], [], {}
-    for item in items:
-        area = area_fn(item).lower()
-        seen = counts.get(area, 0)
-        if seen < cap:
-            counts[area] = seen + 1
-            primary.append(item)
-        else:
-            overflow.append(item)
-    return (primary if len(primary) >= safe_limit else primary + overflow)[:safe_limit]
 
 
 def _anchor_stems(report_text: str, round1_queries: Sequence[str]) -> Set[str]:
@@ -281,7 +218,7 @@ def _run_batch(queries: Sequence[str], run_one: Callable[[str], List[VectorSearc
         return []
     if len(queries) == 1:
         return [run_one(queries[0])]
-    with ThreadPoolExecutor(max_workers=min(len(queries), 6), thread_name_prefix="ctx-expand") as pool:
+    with ThreadPoolExecutor(max_workers=min(len(queries), 8), thread_name_prefix="ctx-expand") as pool:
         return [f.result() for f in [pool.submit(contextvars.copy_context().run, run_one, q) for q in queries]]
 
 
@@ -295,24 +232,47 @@ def _accumulate_rrf(
     min_raw_score: Optional[float],
     per_query_top_files: Dict[int, List[Tuple[str, str]]],
     rrf_weight: float = 1.0,
+    query_texts: Optional[Sequence[str]] = None,
+    query_debug: Optional[List[Dict[str, Any]]] = None,
 ) -> None:
     for offset, hits in enumerate(per_query_hits):
         q_idx = start_q_idx + offset
+        q_text = query_texts[offset] if (query_texts and offset < len(query_texts)) else ""
         rank = 0
         top_files: List[Tuple[str, str]] = []
         seen_q_files: Set[Tuple[str, str]] = set()
+        before_top3: List[Dict[str, Any]] = []
+        seen_before: Set[Tuple[str, str]] = set()
+        after_top3: List[Dict[str, Any]] = []
+        dropped_top: List[Dict[str, Any]] = []
+
         for hit in hits:
             p = dict(getattr(hit, "payload", None) or {})
             raw_score = float(hit.score) if isinstance(getattr(hit, "score", None), (int, float)) else 0.0
-            if (min_raw_score is not None and raw_score < min_raw_score) or (filter_fn is not None and not filter_fn(p)):
-                continue
-            rank += 1
             rel_path = _norm_rel_path(p)
             hit_repo = p.get("repo") or repo
             fkey = (hit_repo or "", rel_path.lower())
+
+            if rel_path and fkey not in seen_before and len(before_top3) < 3:
+                seen_before.add(fkey)
+                before_top3.append({"file": rel_path, "score": round(raw_score, 4)})
+
+            drop_reason: Optional[str] = None
+            if min_raw_score is not None and raw_score < min_raw_score:
+                drop_reason = "min_raw_score"
+            elif filter_fn is not None and not filter_fn(p):
+                drop_reason = "filter_fn"
+            if drop_reason is not None:
+                if rel_path and len(dropped_top) < 3 and any(b["file"] == rel_path for b in before_top3):
+                    dropped_top.append({"file": rel_path, "score": round(raw_score, 4), "reason": drop_reason})
+                continue
+
+            rank += 1
             if rel_path and fkey not in seen_q_files:
                 seen_q_files.add(fkey)
                 top_files.append(fkey)
+                if len(after_top3) < 3:
+                    after_top3.append({"file": rel_path, "score": round(raw_score, 4)})
             sym = p.get("full_symbol") or p.get("symbol") or ""
             bucket = sym if sym else f"line:{int(p.get('start_line') or 0) // 15}"
             dedup_key = (hit_repo or "", rel_path.lower(), bucket)
@@ -331,67 +291,19 @@ def _accumulate_rrf(
                     entry["max_raw"] = raw_score
                     entry["hit"] = cloned
         per_query_top_files[q_idx] = top_files[:2]
-
-
-def _build_areas_with_per_query_slots(
-    fused_hits: List[VectorSearchResult],
-    hit_matched_by: Dict[int, List[int]],
-    query_texts: Sequence[str],
-    per_query_top_files: Dict[int, List[Tuple[str, str]]],
-    repo: Optional[str],
-    area_limit: int,
-    max_per_area: int,
-) -> List[Dict[str, Any]]:
-    by_file: "OrderedDict[Tuple[str, str], Dict[str, Any]]" = OrderedDict()
-    for h in fused_hits:
-        p = h.payload or {}
-        rel_path = _norm_rel_path(p)
-        if not rel_path:
-            continue
-        hit_repo = p.get("repo") or repo
-        fkey = (hit_repo or "", rel_path.lower())
-        q_indices = hit_matched_by.get(id(h), [])
-        if fkey not in by_file:
-            start_l, end_l = p.get("start_line"), p.get("end_line")
-            lines = [start_l, end_l] if start_l is not None and end_l is not None else None
-            matched_texts = [query_texts[i] for i in q_indices if 0 <= i < len(query_texts)]
-            by_file[fkey] = {
-                "area": area_key_for_path(rel_path), "repo": hit_repo, "file": rel_path,
-                "symbol": p.get("full_symbol") or p.get("symbol"), "lines": lines,
-                "matched_by": list(q_indices), "evidence": extract_evidence_line(str(p.get("content") or ""), matched_texts),
-                "score": round(float(h.score or 0.0), 4),
-            }
-        else:
-            existing = by_file[fkey]
-            existing["matched_by"] = sorted(set(existing["matched_by"]) | set(q_indices))
-            if not existing["evidence"]:
-                matched_texts = [query_texts[i] for i in existing["matched_by"] if 0 <= i < len(query_texts)]
-                existing["evidence"] = extract_evidence_line(str(p.get("content") or ""), matched_texts)
-
-    rrf_diversified = _diversify_by_area(
-        list(by_file.values()), area_fn=lambda a: str(a.get("area") or ""), limit=area_limit, max_per_area=max_per_area
-    )
-    leader_slots = min(len(rrf_diversified), max(3, area_limit // 2))
-    selected: List[Dict[str, Any]] = list(rrf_diversified[:leader_slots])
-    selected_keys: Set[Tuple[str, str]] = {(str(a.get("repo") or ""), str(a["file"]).lower()) for a in selected}
-
-    for slot_rank in (0, 1):
-        for q_idx in sorted(per_query_top_files):
-            if len(selected) >= area_limit:
-                break
-            q_files = per_query_top_files[q_idx]
-            if slot_rank < len(q_files) and q_files[slot_rank] not in selected_keys and q_files[slot_rank] in by_file:
-                selected.append(by_file[q_files[slot_rank]])
-                selected_keys.add(q_files[slot_rank])
-
-    for area in rrf_diversified[leader_slots:]:
-        if len(selected) >= area_limit:
-            break
-        fkey = (str(area.get("repo") or ""), str(area["file"]).lower())
-        if fkey not in selected_keys:
-            selected.append(area)
-            selected_keys.add(fkey)
-    return selected[:area_limit]
+        dbg_entry = {
+            "index": q_idx,
+            "query": q_text,
+            "before_filter": before_top3,
+            "after_filter": after_top3,
+            "dropped": dropped_top,
+        }
+        if query_debug is not None:
+            query_debug.append(dbg_entry)
+        logger.debug(
+            "Expanded sub-query [%d] %r: before_filter=%s after_filter=%s dropped=%s",
+            q_idx, q_text, before_top3, after_top3, dropped_top,
+        )
 
 
 def run_expanded_code_search(
@@ -418,12 +330,42 @@ def run_expanded_code_search(
 ) -> ExpandedSearchOutcome:
     """Runs round-1 expansion + corpus-grounded round-2 PRF, RRF fusion with per-query slots, and area diversification."""
     from app.services.database.connection import get_chat_model
-    from app.services.query_expansion import expand_report_to_code_queries
+    from app.services.query_expansion import (
+        build_corpus_key_nouns_query,
+        expand_report_to_code_queries,
+        expand_report_with_corpus_heuristic,
+    )
 
     round1_queries, round1_source = expand_report_to_code_queries(report_text, repo=repo, max_queries=max_queries, use_llm=use_llm)
     if not round1_queries:
         return ExpandedSearchOutcome(queries=[], hits=[], areas=[], source=round1_source, expansion={"round1": round1_source, "round2": "skipped"})
 
+    # Fuse the primary round-1 sample with the report's rarest symbol-backed nouns and (when LLM ran on an
+    # indexed corpus) top corpus-backed heuristic clauses so results never depend on one unlucky LLM sample (#232).
+    round1_entries: List[Dict[str, Any]] = [{"query": q, "round": 1, "source": round1_source} for q in round1_queries]
+    seen_r1_sets: List[frozenset] = [frozenset(identifier_parts(q)) for q in round1_queries]
+
+    key_nouns_q = build_corpus_key_nouns_query(report_text, repo=repo, max_tokens=5)
+    if key_nouns_q:
+        kn_sig = frozenset(identifier_parts(key_nouns_q))
+        if kn_sig and kn_sig not in seen_r1_sets:
+            seen_r1_sets.append(kn_sig)
+            round1_entries.append({"query": key_nouns_q, "round": 1, "source": "corpus_nouns"})
+
+    if round1_source == "llm":
+        heur_queries, corpus_syms = expand_report_with_corpus_heuristic(report_text, repo=repo, max_queries=3)
+        if corpus_syms > 0:
+            added_heur = 0
+            for hq in heur_queries:
+                h_sig = frozenset(identifier_parts(hq))
+                if h_sig and h_sig not in seen_r1_sets:
+                    seen_r1_sets.append(h_sig)
+                    round1_entries.append({"query": hq, "round": 1, "source": "heuristic"})
+                    added_heur += 1
+                    if added_heur >= 2:
+                        break
+
+    all_r1_queries = [e["query"] for e in round1_entries]
     q_limit = max(int(per_query_limit or max(limit * 2, 10)), 1)
 
     def _run_one(q: str) -> List[VectorSearchResult]:
@@ -439,23 +381,26 @@ def run_expanded_code_search(
 
     fused_map: Dict[tuple, Dict[str, Any]] = {}
     per_query_top_files: Dict[int, List[Tuple[str, str]]] = {}
+    query_debug: List[Dict[str, Any]] = []
 
-    r1_hits = _run_batch(round1_queries, _run_one)
+    r1_hits = _run_batch(all_r1_queries, _run_one)
     _accumulate_rrf(
         fused_map, r1_hits, 0, repo=repo, filter_fn=filter_fn, min_raw_score=min_raw_score,
         per_query_top_files=per_query_top_files, rrf_weight=1.0,
+        query_texts=all_r1_queries, query_debug=query_debug,
     )
 
-    query_entries: List[Dict[str, Any]] = [{"query": q, "round": 1, "source": round1_source} for q in round1_queries]
-    query_texts: List[str] = list(round1_queries)
+    query_entries: List[Dict[str, Any]] = list(round1_entries)
+    query_texts: List[str] = list(all_r1_queries)
+    query_rounds: List[int] = [1] * len(all_r1_queries)
     round2_source = "skipped"
-    total_rrf_weight = float(len(round1_queries))
+    total_rrf_weight = float(len(all_r1_queries))
 
     llm_configured = bool(use_llm and get_chat_model())
     if enable_round2 and fused_map and doc_type in (None, "code"):
         r1_ranked = sorted(fused_map.values(), key=lambda e: (e["rrf"], len(e["matched_by"]), e["max_raw"]), reverse=True)
         r2_queries, round2_source = _build_round2_queries(
-            report_text, round1_queries, r1_ranked, llm_mode=llm_configured, max_queries=_MAX_ROUND2_QUERIES
+            report_text, all_r1_queries, r1_ranked, llm_mode=llm_configured, max_queries=_MAX_ROUND2_QUERIES
         )
         if r2_queries:
             r2_weight = 1.0 if round2_source == "llm" else _HEURISTIC_R2_RRF_WEIGHT
@@ -463,9 +408,11 @@ def run_expanded_code_search(
             _accumulate_rrf(
                 fused_map, r2_hits, len(query_texts), repo=repo, filter_fn=filter_fn, min_raw_score=min_raw_score,
                 per_query_top_files=per_query_top_files, rrf_weight=r2_weight,
+                query_texts=r2_queries, query_debug=query_debug,
             )
             query_entries.extend({"query": q, "round": 2, "source": round2_source} for q in r2_queries)
             query_texts.extend(r2_queries)
+            query_rounds.extend([2] * len(r2_queries))
             total_rrf_weight += r2_weight * float(len(r2_queries))
 
     max_rrf = total_rrf_weight / float(RRF_K + 1)
@@ -482,13 +429,15 @@ def run_expanded_code_search(
     diversified_hits = _diversify_by_area(
         file_capped, area_fn=lambda h: area_key_for_path(_norm_rel_path(h.payload or {})), limit=limit, max_per_area=max_per_area,
     )
-    target_areas = max(1, min(15, int(area_limit or max(limit, 10))))
+    target_areas = max(1, min(20, int(area_limit or max(limit, 15))))
     areas = _build_areas_with_per_query_slots(
-        fused_hits, hit_matched_by, query_texts, per_query_top_files, repo, target_areas, max_per_area
+        fused_hits, hit_matched_by, query_texts, per_query_top_files, repo, target_areas, max_per_area,
+        query_rounds=query_rounds,
     )
     return ExpandedSearchOutcome(
         queries=query_entries, hits=diversified_hits, areas=areas, source=round1_source,
         expansion={"round1": round1_source, "round2": round2_source},
+        query_debug=query_debug,
     )
 
 

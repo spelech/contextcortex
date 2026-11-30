@@ -352,3 +352,69 @@ def fuse_search_results(
 
     ranked = sorted(merged.values(), key=lambda r: float(r.score or 0.0), reverse=True)
     return strip_internal_metadata(cap_results_per_file(ranked, limit=limit, max_per_file=2))
+
+
+_SCOPE_RRF_K = 60
+
+
+def fuse_scope_results_rrf(
+    code_hits: List[VectorSearchResult],
+    doc_hits: List[VectorSearchResult],
+    limit: int,
+) -> List[VectorSearchResult]:
+    """Fuses `code` and `doc` ranked lists by RRF so `scope='all'` never drops top `scope='code'` hits (#231)."""
+    if not doc_hits:
+        return list(code_hits[:limit])
+    if not code_hits:
+        return list(doc_hits[:limit])
+
+    code_dense_empty = any(
+        isinstance(getattr(h, "payload", None), dict) and h.payload.get("_dense_leg_empty")
+        for h in code_hits
+    )
+    doc_dense_empty = any(
+        isinstance(getattr(h, "payload", None), dict) and h.payload.get("_dense_leg_empty")
+        for h in doc_hits
+    )
+    both_dense_empty = code_dense_empty and doc_dense_empty
+
+    merged: Dict[Tuple[str, str, int], Dict[str, Any]] = {}
+    for hit_list in (code_hits, doc_hits):
+        for rank_idx, item in enumerate(hit_list, start=1):
+            key = _result_dedup_key(item)
+            raw_score = float(item.score or 0.0)
+            rrf_delta = 1.0 / float(_SCOPE_RRF_K + rank_idx)
+            payload = dict(item.payload or {})
+            payload.pop("_dense_leg_empty", None)
+            cloned = VectorSearchResult(
+                id=item.id,
+                score=raw_score,
+                dense_score=item.dense_score,
+                sparse_score=item.sparse_score,
+                dense_rank=item.dense_rank,
+                sparse_rank=item.sparse_rank,
+                payload=payload,
+            )
+            entry = merged.get(key)
+            if entry is None:
+                merged[key] = {"rrf": rrf_delta, "max_raw": raw_score, "hit": cloned}
+            else:
+                entry["rrf"] += rrf_delta
+                if raw_score > entry["max_raw"]:
+                    entry["max_raw"] = raw_score
+                    entry["hit"] = cloned
+
+    max_top_raw = max(float(code_hits[0].score or 0.0), float(doc_hits[0].score or 0.0))
+    unit_rrf = 1.0 / float(_SCOPE_RRF_K + 1)
+    ranked = sorted(merged.values(), key=lambda e: (e["rrf"], e["max_raw"]), reverse=True)
+    fused: List[VectorSearchResult] = []
+    for entry in ranked:
+        h = entry["hit"]
+        scaled = max_top_raw * min(1.0, entry["rrf"] / unit_rrf) if max_top_raw > 0.0 else 0.0
+        h.score = round(min(1.0, scaled), 4)
+        fused.append(h)
+
+    capped = cap_results_per_file(fused, limit=limit, max_per_file=2)
+    if both_dense_empty and capped:
+        capped[0].payload["_dense_leg_empty"] = True
+    return capped

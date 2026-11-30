@@ -51,6 +51,7 @@ _ASSET_QUERY_TERMS = {
     "markup": ("html", "htm", "svg", "xml", "xhtml", "markup", "dom", ".html", ".svg", ".xml"),
     "data": ("json", "csv", "tsv", "jsonl", "lockfile", ".json", ".csv", "package-lock", "yarn.lock"),
     "summary": ("summary", "summaries", "overview", "file summary"),
+    "interface": ("interface", "interfaces", "protocol", "trait", "contract", "signature", "abstract"),
 }
 
 _LANGUAGE_ASSET_MAP = {
@@ -69,6 +70,77 @@ _BLOCK_COMMENT_RE = re.compile(r"/\*.*?\*/", re.DOTALL)
 _LINE_COMMENT_OR_REGION_RE = re.compile(r"(?m)(?://[^\n]*|#\s*(?:end)?region[^\n]*|#[^\n]*)")
 _IDENT_CHAR_RE = re.compile(r"[A-Za-z0-9_]")
 _LOW_VALUE_CHUNK_KINDS = frozenset({"file_header", "file_context"})
+_INTERFACE_CHUNK_KINDS = frozenset({"interface", "interface_declaration", "protocol", "protocol_declaration", "trait_item"})
+_INTERFACE_DECL_RE = re.compile(r"\b(?:interface|protocol)\s+[A-Za-z_]|\btype\s+[A-Za-z_][A-Za-z0-9_]*\s+interface\b")
+_INTERFACE_IDENT_RE = re.compile(r"\bI[A-Z][A-Za-z0-9_]{2,}\b")
+_SIG_SKIP_PREFIXES = ("using ", "import ", "from ", "namespace ", "package ", "#include")
+_IMPL_BODY_MARKERS = (
+    "return ", "return;", "if ", "if(", "else", "for ", "for(", "foreach",
+    "while ", "while(", "switch ", "switch(", "throw ", "raise ", "try", "catch", "await ", "yield ",
+)
+
+
+def _strip_code_boilerplate_lines(text: str) -> list:
+    stripped = _BLOCK_COMMENT_RE.sub(" ", text)
+    stripped = _LINE_COMMENT_OR_REGION_RE.sub(" ", stripped)
+    lines = []
+    for raw in stripped.splitlines():
+        ln = raw.strip()
+        if not ln or ln in ("{", "}", ");", "};", "]", "),"):
+            continue
+        if ln.startswith(("[", "@")) and "(" not in ln.split("]")[0]:
+            continue
+        if ln.lower().startswith(_SIG_SKIP_PREFIXES):
+            continue
+        lines.append(ln)
+    return lines
+
+
+def _has_implementation_body(code_lines: list) -> bool:
+    for ln in code_lines:
+        low = ln.lower()
+        if any(m in low for m in _IMPL_BODY_MARKERS):
+            return True
+    return False
+
+
+def _is_bodyless_signature_line(line: str) -> bool:
+    if not line.endswith(";") or "{" in line or "=" in line or "(" not in line:
+        return False
+    before_paren = line.split("(", 1)[0].strip()
+    if not before_paren or "." in before_paren:
+        return False
+    low = line.lower()
+    if any(m in low for m in _IMPL_BODY_MARKERS):
+        return False
+    return True
+
+
+def is_signature_only_code_chunk(payload: Optional[Dict[str, Any]]) -> bool:
+    """True for small interface/protocol/signature-only code chunks with no executable body (#231)."""
+    if not isinstance(payload, dict):
+        return False
+    content = payload.get("content")
+    if not isinstance(content, str) or not content.strip():
+        return False
+    kind = str(payload.get("kind") or "").strip().lower()
+    code_lines = _strip_code_boilerplate_lines(content)
+    if not code_lines:
+        return False
+    if kind in _INTERFACE_CHUNK_KINDS:
+        return not _has_implementation_body(code_lines)
+    if len(code_lines) <= 10:
+        if any(_INTERFACE_DECL_RE.search(ln) for ln in code_lines) and not _has_implementation_body(code_lines):
+            return True
+        if len(code_lines) <= 3 and all(_is_bodyless_signature_line(ln) for ln in code_lines):
+            return True
+    return False
+
+
+def _query_targets_interface(query_text: str) -> bool:
+    if query_explicitly_targets_asset(query_text, "interface"):
+        return True
+    return bool(_INTERFACE_IDENT_RE.search(query_text or ""))
 
 
 def is_substantive_code_fragment(text: Optional[str], min_ident_chars: int = 4) -> bool:
@@ -264,6 +336,8 @@ def low_signal_multiplier(
     content = payload.get("content")
     if is_code and isinstance(content, str) and content.strip() and not is_substantive_code_fragment(content):
         mult = min(mult, 0.05)
+    elif is_code and is_signature_only_code_chunk(payload) and not _query_targets_interface(query_text):
+        mult = min(mult, 0.45)
 
     return mult
 
