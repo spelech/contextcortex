@@ -169,7 +169,7 @@ def test_help_is_answered_in_the_isolate_and_is_not_a_tool_call():
 def test_execute_script_help_shows_real_arguments_and_result_types():
     payload = json.loads(asyncio.run(handle_execute_script(script="return [tools.help(), tools.help('diagnose_issue')];")))
     summary, diagnose = payload["result"]
-    assert "diagnose_issue({issue_text, repo?, context_lines?, limit?, detail?}): DiagnoseResult" in summary
+    assert "diagnose_issue({issue_text, repo?, context_lines?, limit?, detail?, debug?}): DiagnoseResult" in summary
     assert "trace_path({symbol, repo?, direction?, depth?" in summary and "execute_script" not in summary
     assert "issue_text: string;" in diagnose and "}): Promise<DiagnoseResult>;" in diagnose
     assert "interface ChainStep { symbol: string;" in diagnose and "interface CallSite {" in diagnose

@@ -188,17 +188,23 @@ def candidate_path_suffixes(filepath: str) -> List[str]:
     return suffixes
 
 
+_SPEC_DIR_TEST_EXTS = (".js", ".jsx", ".ts", ".tsx", ".mjs", ".cjs", ".rb")
+
+
 def _is_test_path(filepath: str) -> bool:
     norm = _clean_diag_path(filepath).lower()
     parts = [p for p in norm.split("/") if p]
     if any(
-        p in ("tests", "test", "__tests__", "e2e", "spec", "specs")
+        p in ("tests", "test", "__tests__", "e2e")
         or p.endswith(".tests")
         or p.endswith("_tests")
         for p in parts
     ):
         return True
     fname = parts[-1] if parts else ""
+    if any(p in ("spec", "specs") for p in parts[:-1]):
+        if fname.endswith(_SPEC_DIR_TEST_EXTS) or "spec" in fname or "test" in fname:
+            return True
     return (
         fname.startswith("test_")
         or fname.endswith(("_test.py", ".test.ts", ".test.tsx", ".spec.ts", ".spec.tsx", "tests.cs", "test.cs"))
