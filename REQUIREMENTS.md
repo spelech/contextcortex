@@ -2,7 +2,7 @@
 
 > **Note:** This document is automatically generated and verified against the live test suite by `scripts/generate_requirements.py` and `tests/backend/test_requirements_sync.py`.
 
-**Test Verification Baseline:** **1435 Automated Tests** (1071 Pytest Backend + 314 Vitest Frontend + 50 Playwright E2E).
+**Test Verification Baseline:** **1438 Automated Tests** (1074 Pytest Backend + 314 Vitest Frontend + 50 Playwright E2E).
 
 ---
 
@@ -1655,6 +1655,11 @@ over the PostgresConnectionAdapter using an initialized test engine._
 - `test_known_names_still_trace`
 - `test_unknown_bare_name_has_no_candidates`
 - `test_candidates_merge_copies_of_the_same_source` - _The same source indexed as many repos gives one candidate per symbol, file, and line, not one per copy._
+
+#### `tests/test_usage_fix_237.py` (3 tests)
+- `test_237_diagnose_keeps_hybrid_lexical_and_track_a_hits_at_dense_weight_08` - _At dense_weight=0.80, Track B lexical-only (0.09) and Track A solo (0.15) hits must not be dropped by a 0.20 floor._
+- `test_237_spec_domain_folder_in_csharp_not_dropped_as_test_path` - _Production C#/Java/Python classes in Spec/ or Specs/ folders must not be misclassified as tests._
+- `test_237_mcp_diagnose_issue_debug_flag_controls_query_debug_field` - _MCP handle_diagnose_issue omits query_debug by default and includes it when debug=True._
 
 #### `tests/test_usage_fixes_191_195.py` (11 tests)
 - `test_191_single_repo_sync_marks_fingerprint_so_startup_does_not_force_reindex`

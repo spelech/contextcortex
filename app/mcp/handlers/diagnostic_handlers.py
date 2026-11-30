@@ -19,7 +19,7 @@ def _get_tools_attr(name, default):
 
 def _execute_diagnose_issue_sync(
     issue_text: Optional[str], repo: Optional[str], context_lines: int,
-    limit: int, detail: bool, query: Optional[str], error: Optional[str],
+    limit: int, detail: bool, query: Optional[str], error: Optional[str], debug: bool = False,
 ) -> str:
     try:
         enforce_tool_permission(Role.VIEWER)
@@ -40,9 +40,12 @@ def _execute_diagnose_issue_sync(
         safe_limit = max(1, min(int(limit if limit is not None else 5), 20))
 
         diag_fn = _get_tools_attr("diagnose_issue", diagnose_issue)
-        result = diag_fn(
+        diag_kwargs = dict(
             issue_text=text, repo=repo, context_lines=safe_ctx, limit=safe_limit, detail=bool(detail),
         )
+        if debug:
+            diag_kwargs["debug"] = True
+        result = diag_fn(**diag_kwargs)
         if isinstance(result, dict):
             sync_info = get_active_sync_status(repo)
             if sync_info:
@@ -65,9 +68,10 @@ async def handle_diagnose_issue(
     detail: Annotated[bool, Field(description="Set True to add full method bodies to call_chain steps and code, permalinks, callers, and callees to semantic_candidates (default False keeps the answer compact).")] = False,
     query: Annotated[Optional[str], Field(description="Alias for `issue_text`. `issue_text` wins when both are given.")] = None,
     error: Annotated[Optional[str], Field(description="Alias for `issue_text`. `issue_text` wins when both are given.")] = None,
+    debug: Annotated[bool, Field(description="Set True to include `query_debug` (per-sub-query top 3 files before/after filtering and drop reasons) in plain-language responses (default False).")] = False,
 ) -> str:
     """Forensic triage: a ranked call chain with evidence lines, plus stack frames, routes, symbols, and semantic candidates."""
     return await asyncio.to_thread(
         _execute_diagnose_issue_sync,
-        issue_text, repo, context_lines, limit, detail, query, error,
+        issue_text, repo, context_lines, limit, detail, query, error, debug,
     )

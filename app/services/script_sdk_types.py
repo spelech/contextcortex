@@ -52,7 +52,7 @@ RESULT_INTERFACES: Dict[str, Dict[str, str]] = {
     "DiagnoseResult": {"call_chain": "CallChain", "working_path_comparison": "WorkingPathComparison | null",
                        "resolved_frames": "any[]", "matched_routes": "any[]", "matched_symbols": "any[]",
                        "semantic_candidates": "any[]", "expansion?": "ExpansionStatus", "queries?": "ExpandedQuery[]",
-                       "areas?": "ConceptArea[]", "hint?": _S,
+                       "areas?": "ConceptArea[]", "query_debug?": "any[]", "hint?": _S,
                        "index_status?": _S, "sync_progress?": "Record<string, any>"},
     "Route": {"repo": _S, "method": _S, "path": _S, "framework": _SN, "handler": _S, "file": _S, "lines": _LINES,
               "permalink?": _SN},
