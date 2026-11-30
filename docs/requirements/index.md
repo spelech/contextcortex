@@ -1,6 +1,6 @@
 # Software Requirements Specification (SRS)
 
-This document establishes the Software Requirements Specification for ContextCortex (`v2.28.10`). <!-- x-release-please-version -->
+This document establishes the Software Requirements Specification for ContextCortex (`v2.28.11`). <!-- x-release-please-version -->
 
 ---
 
