@@ -101,7 +101,9 @@ jobs:
           if (-not (Test-Path "$bundle/pgsql/bin/pg_ctl.exe")) { throw "Missing portable pg_ctl.exe" }
           if (-not (Test-Path "$bundle/pgsql/lib/vector.dll")) { throw "Missing compiled pgvector vector.dll" }
           if (-not (Test-Path "$bundle/pgsql/share/extension/vector.control")) { throw "Missing pgvector extension control file" }
-          if (-not (Get-ChildItem "$bundle/grammars" -Recurse -Filter "tree_sitter_python.dll" -ErrorAction SilentlyContinue)) { throw "Missing pre-fetched tree-sitter grammars" }
+          $grammarDlls = @(Get-ChildItem "$bundle/grammars" -Recurse -Filter "*.dll" -ErrorAction SilentlyContinue)
+          if ($grammarDlls.Count -lt 10) { throw "Missing pre-fetched tree-sitter grammars (found $($grammarDlls.Count) DLLs under $bundle/grammars)" }
+          Write-Host "Verified $($grammarDlls.Count) pre-fetched tree-sitter grammar DLLs (e.g. $($grammarDlls[0].Name))" -ForegroundColor Cyan
           if (-not (Test-Path "$bundle/start-contextcortex.bat")) { throw "Missing start-contextcortex.bat" }
           Write-Host "All portable bundle artifacts verified!" -ForegroundColor Green
 
