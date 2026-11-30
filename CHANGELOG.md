@@ -1,5 +1,12 @@
 # Changelog
 
+## [2.28.10](https://github.com/spelech/contextcortex/compare/v2.28.9...v2.28.10) (2026-11-30)
+
+
+### Bug Fixes
+
+* **search:** resolve [#231](https://github.com/spelech/contextcortex/issues/231)-[#232](https://github.com/spelech/contextcortex/issues/232) (scope=all RRF fusion, signature-only demotion, multi-sample expansion + key nouns, cache TTL, and per-query slot retention) ([#233](https://github.com/spelech/contextcortex/issues/233)) ([5af2a86](https://github.com/spelech/contextcortex/commit/5af2a865253a6c423a63a14754585ac26aa8cabd))
+
 ## [2.28.9](https://github.com/spelech/contextcortex/compare/v2.28.8...v2.28.9) (2026-11-25)
 
 
