@@ -2,7 +2,7 @@
 
 > **Note:** This document is automatically generated and verified against the live test suite by `scripts/generate_requirements.py` and `tests/backend/test_requirements_sync.py`.
 
-**Test Verification Baseline:** **1429 Automated Tests** (1065 Pytest Backend + 314 Vitest Frontend + 50 Playwright E2E).
+**Test Verification Baseline:** **1435 Automated Tests** (1071 Pytest Backend + 314 Vitest Frontend + 50 Playwright E2E).
 
 ---
 
@@ -1720,6 +1720,14 @@ over the PostgresConnectionAdapter using an initialized test engine._
 - `test_228_transient_503_retries_once_and_round1_fallback_not_cached_under_llm_key`
 - `test_228_round2_llm_failure_skips_noisy_symbol_fallback_and_reports_per_round_status`
 - `test_228_llm_failure_counters_logged_and_exposed_in_admin_stats`
+
+#### `tests/test_usage_fixes_231_232.py` (6 tests)
+- `test_231_tiny_interface_demoted_in_all_scopes_and_blocks_lexical_early_return`
+- `test_231_scope_all_keeps_top_scope_code_hit_in_top_5` - _A query whose top `scope=code` hit is the rule file must keep that hit in the top 5 for `scope=all`._
+- `test_232_corpus_key_nouns_query_picks_rarest_symbol_backed_nouns`
+- `test_232_expansion_cache_expires_after_ttl`
+- `test_232_round2_second_ranked_file_keeps_per_query_slot_and_logs_debug` - _When a round-2 query ranks the rule file 2nd (at dense_weight=0.8), it must NOT be dropped from areas, and debug info must show before/after filter top 3._
+- `test_232_evaluation_set_five_samples_per_report_survives_unlucky_llm_samples` - _Fixed evaluation set run 5 times per report with cache cleared (including 0-of-5 unlucky LLM samples) must consistently find every answer file._
 
 #### `tests/test_utf16_file_reads.py` (4 tests)
 - `test_text_samples_are_not_binary`
