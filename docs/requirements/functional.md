@@ -1,6 +1,6 @@
 # Functional Requirements
 
-This section specifies the functional requirements for ContextCortex (`v2.28.10`). <!-- x-release-please-version -->
+This section specifies the functional requirements for ContextCortex (`v2.28.11`). <!-- x-release-please-version -->
 
 ---
 

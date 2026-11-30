@@ -1,5 +1,12 @@
 # Changelog
 
+## [2.28.11](https://github.com/spelech/contextcortex/compare/v2.28.10...v2.28.11) (2026-11-30)
+
+
+### Bug Fixes
+
+* **diagnose:** resolve [#237](https://github.com/spelech/contextcortex/issues/237) (fix hybrid min_raw_score floor at dense_weight=0.80, stop misclassifying Spec/ folders as tests, and expose query_debug when debug=true) ([#238](https://github.com/spelech/contextcortex/issues/238)) ([fcf27dc](https://github.com/spelech/contextcortex/commit/fcf27dc21ff07b72c87ecd4ce5ab1ea95e028783))
+
 ## [2.28.10](https://github.com/spelech/contextcortex/compare/v2.28.9...v2.28.10) (2026-11-30)
 
 
