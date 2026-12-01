@@ -1,5 +1,12 @@
 # Changelog
 
+## [2.29.0](https://github.com/spelech/contextcortex/compare/v2.28.11...v2.29.0) (2026-12-01)
+
+
+### Features
+
+* **cobol,jcl:** resolve [#241](https://github.com/spelech/contextcortex/issues/241)-[#243](https://github.com/spelech/contextcortex/issues/243) (extensionless mainframe members, JCL extractor, and DB2 embedded SQL table links) ([#244](https://github.com/spelech/contextcortex/issues/244)) ([bcb7e95](https://github.com/spelech/contextcortex/commit/bcb7e955c67cd48aa62b671cc7c7eff095eeb25e))
+
 ## [2.28.11](https://github.com/spelech/contextcortex/compare/v2.28.10...v2.28.11) (2026-11-30)
 
 
