@@ -91,6 +91,7 @@ def sync_single_git_repo(repo_id: int, force: bool = False):
         keep_shallow = bool(repo_row["keep_shallow"]) if "keep_shallow" in repo_row.keys() and repo_row["keep_shallow"] else False
         retain_commits_count = int(repo_row["retain_commits_count"]) if "retain_commits_count" in repo_row.keys() and repo_row["retain_commits_count"] is not None else 20
         prev_status = repo_row["status"] if "status" in repo_row.keys() else None
+        language_overrides = parse_language_overrides(repo_row["language_overrides"]) if "language_overrides" in repo_row.keys() else {}
 
         progress_tracker.get_or_create_job(repo_id, repo_name)
 
@@ -168,7 +169,9 @@ def sync_single_git_repo(repo_id: int, force: bool = False):
         # Stage 3: Computing File Delta & Scanning
         progress_tracker.update_step(repo_id, 3, "Computing File Delta & Scanning", pct=40)
         try:
-            added_files, modified_files, deleted_filepaths, unchanged_files = compute_git_repo_delta(temp_dir, repo_name, force=force)
+            added_files, modified_files, deleted_filepaths, unchanged_files = compute_git_repo_delta(
+                temp_dir, repo_name, force=force, language_overrides=language_overrides or None
+            )
         except TypeError:
             added_files, modified_files, deleted_filepaths, unchanged_files = compute_git_repo_delta(temp_dir, repo_name)
         total_delta = len(added_files) + len(modified_files) + len(deleted_filepaths)
@@ -271,18 +274,19 @@ def sync_single_git_repo(repo_id: int, force: bool = False):
                     repo_id, 4, f"Parsed {parsed_files_count}/{total_files}",
                     current_file=rel_path, parsed_file=rel_path, parsed=parsed_files_count, total=total_files,
                 )
-                doc_type = "code" if is_code_file(full_path) else "doc"
-                lang = detect_language(full_path)
                 db_filepath = f"{repo_name}://{rel_path}"
 
                 try:
                     content = read_source_text(full_path)
                     file_hash = proc_service.compute_text_hash(content)
+                    lang = detect_language(rel_path, content=content, language_overrides=language_overrides or None)
+                    doc_type = "code" if is_code_file(rel_path, language=lang) else "doc"
 
                     try:
                         points, symbols, summary_tuple, rels, routes, calls = proc_service.process_file_content(
                             filepath=db_filepath, rel_path=rel_path, content=content, repo=repo_name,
-                            doc_type=doc_type, git_url=git_url, commit_sha=commit_sha, provider=provider, embed=False,
+                            doc_type=doc_type, git_url=git_url, commit_sha=commit_sha, provider=provider,
+                            embed=False, language=lang, language_overrides=language_overrides or None,
                         )
                     except TypeError:
                         points, symbols, summary_tuple, rels, routes, calls = proc_service.process_file_content(

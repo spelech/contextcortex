@@ -7,7 +7,7 @@ logger = logging.getLogger("contextcortex.file_reader")
 
 ALLOWED_TEXT_EXTENSIONS = frozenset({
     ".py", ".pyi", ".js", ".jsx", ".mjs", ".cjs", ".ts", ".tsx",
-    ".cbl", ".cob", ".cpy",
+    ".cbl", ".cob", ".cpy", ".jcl", ".proc",
     ".cs", ".csx", ".csproj", ".sln", ".props", ".targets",
     ".go", ".rs", ".java", ".kt", ".kts", ".scala",
     ".c", ".cpp", ".cc", ".cxx", ".h", ".hpp", ".hxx",
@@ -23,15 +23,27 @@ ALLOWED_TEXT_EXTENSIONS = frozenset({
 _WINDOWS_DRIVE_RE = re.compile(r"^[A-Za-z]:[\\/]")
 
 
-def is_allowed_text_file(filepath: str) -> bool:
-    """Returns True if filepath has a recognized text/code extension or standard text basename."""
+def is_allowed_text_file(
+    filepath: str,
+    language: Optional[str] = None,
+    language_overrides: Optional[Dict[str, str]] = None,
+) -> bool:
+    """Returns True if filepath has a recognized text/code extension, standard text basename, or configured language."""
     if not filepath:
         return False
+    if language and language.strip().lower() not in ("", "unknown", "binary"):
+        return True
     bname = os.path.basename(filepath.replace("\\", "/"))
     _, ext = os.path.splitext(bname)
     if ext:
         return ext.lower() in ALLOWED_TEXT_EXTENSIONS
-    return bname.lower() in {"dockerfile", "makefile", "jenkinsfile", "procfile", "readme", "license"}
+    if bname.lower() in {"dockerfile", "makefile", "jenkinsfile", "procfile", "readme", "license"}:
+        return True
+    if language_overrides:
+        from app.services.chunking.tree_sitter_loader import match_language_override
+        if match_language_override(filepath, language_overrides):
+            return True
+    return False
 
 
 def validate_path_security(path: str) -> None:

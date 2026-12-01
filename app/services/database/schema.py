@@ -32,6 +32,7 @@ indexed_paths = Table(
     Column("enabled", Integer, default=1, server_default="1"),
     Column("category", Text, nullable=True),
     Column("repo", Text, default="local", server_default="local"),
+    Column("language_overrides", Text, nullable=True),
     Column("added_at", DateTime, server_default=func.current_timestamp()),
 )
 
@@ -52,6 +53,7 @@ git_repositories = Table(
     Column("keep_shallow", Integer, default=0, server_default="0"),
     Column("retain_commits_count", Integer, default=20, server_default="20"),
     Column("webhook_secret", Text, nullable=True),
+    Column("language_overrides", Text, nullable=True),
     Column("status", Text, default="pending", server_default="pending"),
     Column("last_error", Text, nullable=True),
     Column("last_synced", DateTime, nullable=True),

@@ -36,7 +36,11 @@ def _diag_file(roots: LocalSourceRoots, filepath: Optional[str]) -> str:
 def _cobol_alt_filenames(filename: str) -> List[str]:
     lower = filename.lower()
     stem, dot, ext = lower.rpartition(".")
-    return [f"{stem}.cbl", f"{stem}.cob", f"{stem}.cpy"] if (dot and ext in ("cbl", "cob", "cpy")) else [lower]
+    if dot and ext in ("cbl", "cob", "cpy"):
+        return [f"{stem}.cbl", f"{stem}.cob", f"{stem}.cpy", stem]
+    if not dot:
+        return [lower, f"{lower}.cbl", f"{lower}.cob", f"{lower}.cpy"]
+    return [lower]
 
 
 def _get_callers_and_callees(

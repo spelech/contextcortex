@@ -3,7 +3,13 @@ from app.services.chunking.tree_sitter_loader import (
     _PARSERS,
     get_tree_sitter_parser,
     detect_language,
+    is_cobol_file,
     is_code_file,
+    looks_like_cobol_content,
+    looks_like_jcl_content,
+    match_language_override,
+    parse_language_overrides,
+    sniff_extensionless_language,
 )
 from app.services.chunking.text_chunker import (
     split_by_length,
@@ -23,6 +29,9 @@ from app.services.chunking.text_chunker import (
 from app.services.chunking.cobol_extractor import (
     extract_cobol_symbols_and_chunks,
 )
+from app.services.chunking.jcl_extractor import (
+    extract_jcl_symbols_and_chunks,
+)
 from app.services.chunking.api_route_extractor import (
     normalize_path_pattern,
     route_pattern_to_regex,
@@ -40,7 +49,13 @@ __all__ = [
     "_PARSERS",
     "get_tree_sitter_parser",
     "detect_language",
+    "is_cobol_file",
     "is_code_file",
+    "looks_like_cobol_content",
+    "looks_like_jcl_content",
+    "match_language_override",
+    "parse_language_overrides",
+    "sniff_extensionless_language",
     "split_by_length",
     "chunk_markdown",
     "CODE_CONTAINER_TYPES",
@@ -55,6 +70,7 @@ __all__ = [
     "extract_inheritance_relationships",
     "extract_markdown_doc_links",
     "extract_cobol_symbols_and_chunks",
+    "extract_jcl_symbols_and_chunks",
     "normalize_path_pattern",
     "route_pattern_to_regex",
     "match_route_and_call",

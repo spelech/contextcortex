@@ -10,10 +10,11 @@ Rules that keep trace_path trees on the production code of a repository.
 """
 
 import re
-from typing import Optional
+from typing import Dict, Optional
+
+from app.services.chunking.tree_sitter_loader import is_cobol_file as _shared_is_cobol_file
 
 _ATTRIBUTES = re.compile(r"\[[^\]]*\]")
-_COBOL_SUFFIXES = (".cbl", ".cob", ".cpy")
 
 
 def is_private_member(signature: Optional[str]) -> bool:
@@ -38,8 +39,18 @@ def member_visible_from(candidate: dict, caller_sym: str) -> bool:
     return f".{cand_owner.split('.')[-1]}." in f".{caller_owner}."
 
 
-def is_cobol_file(rel_path: Optional[str]) -> bool:
-    return (rel_path or "").lower().endswith(_COBOL_SUFFIXES)
+def is_cobol_file(
+    rel_path: Optional[str],
+    language: Optional[str] = None,
+    content: Optional[str] = None,
+    language_overrides: Optional[Dict[str, str]] = None,
+) -> bool:
+    return _shared_is_cobol_file(
+        rel_path,
+        language=language,
+        content=content,
+        language_overrides=language_overrides,
+    )
 
 
 def _sig_mentions_type(sig_blob: str, type_name: str) -> bool:
@@ -88,3 +99,43 @@ def classify_caller_match(
     if _sig_mentions_type(sig_blob, curr_cls) or any(_sig_mentions_type(sig_blob, iface) for iface in curr_ifaces):
         return "resolved"
     return "name_only"
+
+
+def load_indexed_file_languages(conn, bfs_clause: str, bfs_args: tuple, rel_path_fn) -> Dict[str, str]:
+    """Loads `{relative_path: language}` from `indexed_files` for extensionless COBOL/JCL detection."""
+    out: Dict[str, str] = {}
+    try:
+        for fr in conn.execute("SELECT filepath, language FROM indexed_files" + bfs_clause, bfs_args).fetchall():
+            if fr["filepath"] and fr["language"]:
+                out[rel_path_fn(fr["filepath"])] = str(fr["language"]).strip().lower()
+    except Exception:
+        pass
+    return out
+
+
+def find_relationship_fallback_target(conn, target_sym: str, repo_sql: str, repo_arg: list):
+    """Finds a matching relationship target when no symbol exists (exact, case-insensitive, or schema-stripped suffix)."""
+    rel_hit = conn.execute(
+        "SELECT source_symbol, target_symbol FROM ast_relationships WHERE (source_symbol = ? OR target_symbol = ?)"
+        + repo_sql + " LIMIT 1", [target_sym, target_sym] + repo_arg,
+    ).fetchone()
+    if rel_hit:
+        return target_sym, rel_hit
+    rel_hit = conn.execute(
+        "SELECT source_symbol, target_symbol FROM ast_relationships "
+        "WHERE (LOWER(source_symbol) = LOWER(?) OR LOWER(target_symbol) = LOWER(?))" + repo_sql + " LIMIT 1",
+        [target_sym, target_sym] + repo_arg,
+    ).fetchone()
+    if rel_hit:
+        matched = rel_hit["source_symbol"] if (rel_hit["source_symbol"] or "").upper() == target_sym.upper() else rel_hit["target_symbol"]
+        return matched, rel_hit
+    if "." not in target_sym:
+        rel_hit = conn.execute(
+            "SELECT source_symbol, target_symbol FROM ast_relationships WHERE LOWER(target_symbol) LIKE LOWER(?)"
+            + repo_sql + " LIMIT 1", [f"%.{target_sym}"] + repo_arg,
+        ).fetchone()
+        if rel_hit and rel_hit["target_symbol"]:
+            suffix_part = rel_hit["target_symbol"].split(".")[-1]
+            if suffix_part.upper() == target_sym.upper():
+                return suffix_part, rel_hit
+    return target_sym, None

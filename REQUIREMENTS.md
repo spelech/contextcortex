@@ -2,7 +2,7 @@
 
 > **Note:** This document is automatically generated and verified against the live test suite by `scripts/generate_requirements.py` and `tests/backend/test_requirements_sync.py`.
 
-**Test Verification Baseline:** **1438 Automated Tests** (1074 Pytest Backend + 314 Vitest Frontend + 50 Playwright E2E).
+**Test Verification Baseline:** **1445 Automated Tests** (1081 Pytest Backend + 314 Vitest Frontend + 50 Playwright E2E).
 
 ---
 
@@ -988,6 +988,13 @@ code results are enriched with signature/kind/ast_symbol_id from SQLite._
 - `test_cobol_end_to_end_indexing_architecture_and_trace_path`
 - `test_local_storage_cobol_persists_language_and_relationships` - _Uploading COBOL programs via LocalStorageService persists language='cobol' and ast_relationships for trace_path & diagnose_issue._
 
+#### `tests/test_cobol_extensionless_and_db2.py` (5 tests)
+- `test_language_overrides_and_content_checks`
+- `test_delta_scanner_respects_overrides_and_no_change_without_overrides`
+- `test_cobol_embedded_sql_db2_table_links_and_dclgen`
+- `test_db2_table_trace_path_and_extensionless_diagnostics`
+- `test_large_padded_cobol_file_and_db_migration`
+
 #### `tests/test_code_mode_result_types.py` (2 tests)
 - `test_result_types_agree_with_real_tool_results`
 - `test_sdk_declares_the_result_types_of_the_main_tools`
@@ -1290,6 +1297,10 @@ code results are enriched with signature/kind/ast_symbol_id from SQLite._
 persisting all records and vector points correctly across multiple flushes._
 - `test_incremental_pipeline_clone_error_resilience` - _Verifies that a failure during shallow clone records an error in git_repositories
 and leaves the prior indexed state intact without data loss._
+
+#### `tests/test_jcl_extractor.py` (2 tests)
+- `test_jcl_extractor_symbols_relationships_and_step_chunks`
+- `test_jcl_trace_path_through_procedure_and_datasets`
 
 #### `tests/test_listen_sockets.py` (8 tests)
 - `test_localhost_expands_to_both_loopback_addresses`

@@ -16,7 +16,7 @@ DEFAULT_SUPPORTED_EXTENSIONS = (
     ".ts", ".mts", ".cts", ".tsx",
     ".go", ".rs", ".cs", ".cpp", ".c", ".h", ".java",
     ".rb", ".php", ".sh", ".sql", ".html", ".css",
-    ".cbl", ".cob", ".cpy",
+    ".cbl", ".cob", ".cpy", ".jcl", ".proc",
 )
 
 _IGNORED_DIR_NAMES = frozenset({
@@ -62,12 +62,15 @@ def compute_git_repo_delta(
     repo_name: str,
     supported_extensions: Optional[Tuple[str, ...]] = None,
     force: bool = False,
+    language_overrides: Optional[Dict[str, str]] = None,
 ) -> Tuple[List[str], List[str], List[str], List[str]]:
     """
     Computes delta between local cloned repository and indexed_files table in DB.
     Returns: (added_files, modified_files, deleted_filepaths, unchanged_files)
     """
     exts = tuple(e.lower() for e in (supported_extensions if supported_extensions is not None else DEFAULT_SUPPORTED_EXTENSIONS))
+    from app.services.chunking.tree_sitter_loader import match_language_override, parse_language_overrides
+    overrides = parse_language_overrides(language_overrides)
     active_db = _get_db_service()
     active_proc = _get_proc_service()
 
@@ -86,7 +89,7 @@ def compute_git_repo_delta(
         temp_dir,
         ignored_dirs=_IGNORED_DIR_NAMES,
         include_hidden=False,
-        extensions=exts,
+        extensions=None if overrides else exts,
     )
     candidate_files: List[Tuple[str, str, str]] = []
     if rg_files is not None:
@@ -94,14 +97,19 @@ def compute_git_repo_delta(
             parts = rel_path.split("/")
             if any(p.startswith(".") for p in parts):
                 continue
-            candidate_files.append((full_path, rel_path, parts[-1]))
+            fname = parts[-1]
+            if overrides and not fname.lower().endswith(exts) and not match_language_override(rel_path, overrides):
+                continue
+            candidate_files.append((full_path, rel_path, fname))
     else:
         for root, dirs, files in os.walk(temp_dir):
             dirs[:] = [d for d in dirs if not d.startswith(".") and d not in _IGNORED_DIR_NAMES]
             for file in files:
-                if not file.startswith(".") and file.lower().endswith(exts):
-                    full_path = os.path.join(root, file)
-                    rel_path = os.path.relpath(full_path, temp_dir).replace("\\", "/")
+                if file.startswith("."):
+                    continue
+                full_path = os.path.join(root, file)
+                rel_path = os.path.relpath(full_path, temp_dir).replace("\\", "/")
+                if file.lower().endswith(exts) or (overrides and match_language_override(rel_path, overrides)):
                     candidate_files.append((full_path, rel_path, file))
 
     for full_path, rel_path, file in candidate_files:
