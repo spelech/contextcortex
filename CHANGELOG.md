@@ -1,5 +1,12 @@
 # Changelog
 
+## [2.29.1](https://github.com/spelech/contextcortex/compare/v2.29.0...v2.29.1) (2026-12-01)
+
+
+### Bug Fixes
+
+* **release:** exclude non-tree-sitter jcl language from Windows grammar pre-fetch ([#246](https://github.com/spelech/contextcortex/issues/246)) ([b0b5c09](https://github.com/spelech/contextcortex/commit/b0b5c0951e5653f33aafc845aa3d27f3c198861d))
+
 ## [2.29.0](https://github.com/spelech/contextcortex/compare/v2.28.11...v2.29.0) (2026-12-01)
 
 
