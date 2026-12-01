@@ -19,6 +19,7 @@ from app.services.chunking.text_chunker import (
     extract_inheritance_relationships
 )
 from app.services.chunking.cobol_extractor import extract_cobol_symbols_and_chunks
+from app.services.chunking.jcl_extractor import extract_jcl_symbols_and_chunks
 from app.services.chunking.csharp_receiver_types import qualify_csharp_call
 from app.services.chunking.api_route_extractor import (
     normalize_path_pattern,
@@ -34,7 +35,9 @@ def extract_symbols_and_chunks(
     code: str, 
     filepath: str, 
     repo: str = "default",
-    max_chunk_chars: int = 4000
+    max_chunk_chars: int = 4000,
+    language: Optional[str] = None,
+    language_overrides: Optional[Dict[str, str]] = None,
 ) -> ExtractionResult:
     """
     Parses code using Tree-sitter AST, extracting:
@@ -43,7 +46,9 @@ def extract_symbols_and_chunks(
     3. File outline hierarchy.
     4. Server API route definitions and client call sites.
     """
-    language = detect_language(filepath)
+    language = (language or "").strip().lower() or detect_language(
+        filepath, content=code, language_overrides=language_overrides
+    )
     import sys
     chunker_mod = sys.modules.get("app.services.chunker")
     _get_parser = getattr(chunker_mod, "get_tree_sitter_parser", get_tree_sitter_parser) if chunker_mod else get_tree_sitter_parser
@@ -51,6 +56,10 @@ def extract_symbols_and_chunks(
     if language == "cobol":
         return extract_cobol_symbols_and_chunks(
             code, filepath, repo=repo, max_chunk_chars=max_chunk_chars, parser_getter=_get_parser
+        )
+    if language == "jcl":
+        return extract_jcl_symbols_and_chunks(
+            code, filepath, repo=repo, max_chunk_chars=max_chunk_chars
         )
 
     source_bytes = code.encode("utf-8")

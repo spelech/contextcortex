@@ -56,14 +56,16 @@ def _sync_local_paths_internal(force: bool = False, repo_filter: str = None):
     logger.info(f"Scanning local paths (force={force}, repo={repo_filter or 'all'})...")
     active_paths = []
     with db_service.get_db_connection() as conn:
-        rows = conn.execute("SELECT path, type, recursive, category, repo FROM indexed_paths WHERE enabled = 1").fetchall()
+        rows = conn.execute("SELECT * FROM indexed_paths WHERE enabled = 1").fetchall()
         for r in rows:
+            lo = parse_language_overrides(r["language_overrides"]) if "language_overrides" in r.keys() else {}
             active_paths.append({
                 "path": r["path"],
                 "type": r["type"],
                 "recursive": bool(r["recursive"]),
                 "category": r["category"],
-                "repo": r["repo"] or "local"
+                "repo": r["repo"] or "local",
+                "language_overrides": lo,
             })
 
     vault_p = idx_state.VAULT_PATH
@@ -73,12 +75,13 @@ def _sync_local_paths_internal(force: bool = False, repo_filter: str = None):
             "type": "directory",
             "recursive": True,
             "category": "vault",
-            "repo": "vault"
+            "repo": "vault",
+            "language_overrides": {},
         })
     if repo_filter:
         active_paths = [p for p in active_paths if p["repo"] == repo_filter]
 
-    found_files = {} # abs_path -> (repo, category, base_dir)
+    found_files = {} # abs_path -> (repo, category, base_dir, language_overrides)
     from app.services.indexing.git_delta_scanner import (
         DEFAULT_SUPPORTED_EXTENSIONS,
         _IGNORED_DIR_NAMES,
@@ -92,10 +95,12 @@ def _sync_local_paths_internal(force: bool = False, repo_filter: str = None):
         tpath = os.path.abspath(target["path"])
         if not os.path.exists(tpath):
             continue
+        overrides = target.get("language_overrides") or {}
 
         if target["type"] == "file":
-            if tpath.lower().endswith(supported_extensions) and not _should_skip_indexed_file(os.path.basename(tpath), os.path.basename(tpath)):
-                found_files[tpath] = (target["repo"], target["category"], os.path.dirname(tpath))
+            bname = os.path.basename(tpath)
+            if (tpath.lower().endswith(supported_extensions) or (overrides and match_language_override(bname, overrides))) and not _should_skip_indexed_file(bname, bname):
+                found_files[tpath] = (target["repo"], target["category"], os.path.dirname(tpath), overrides)
         else:
             base_dir = tpath
             if target["recursive"]:
@@ -103,30 +108,34 @@ def _sync_local_paths_internal(force: bool = False, repo_filter: str = None):
                     tpath,
                     ignored_dirs=_IGNORED_DIR_NAMES,
                     include_hidden=False,
-                    extensions=supported_extensions,
+                    extensions=None if overrides else supported_extensions,
                 )
                 if rg_files is not None:
                     for full, rel_p in rg_files:
                         parts = rel_p.split("/")
                         if any(p.startswith(".") for p in parts):
                             continue
-                        if not _should_skip_indexed_file(rel_p, parts[-1]):
-                            found_files[full] = (target["repo"], target["category"], base_dir)
+                        fname = parts[-1]
+                        if overrides and not fname.lower().endswith(supported_extensions) and not match_language_override(rel_p, overrides):
+                            continue
+                        if not _should_skip_indexed_file(rel_p, fname):
+                            found_files[full] = (target["repo"], target["category"], base_dir, overrides)
                 else:
                     for root, dirs, files in os.walk(tpath):
                         dirs[:] = [d for d in dirs if not d.startswith(".") and d not in _IGNORED_DIR_NAMES]
                         for file in files:
-                            if not file.startswith(".") and file.lower().endswith(supported_extensions):
-                                full = os.path.abspath(os.path.join(root, file))
-                                rel_p = os.path.relpath(full, base_dir).replace("\\", "/")
-                                if not _should_skip_indexed_file(rel_p, file):
-                                    found_files[full] = (target["repo"], target["category"], base_dir)
+                            if file.startswith("."):
+                                continue
+                            full = os.path.abspath(os.path.join(root, file))
+                            rel_p = os.path.relpath(full, base_dir).replace("\\", "/")
+                            if (file.lower().endswith(supported_extensions) or (overrides and match_language_override(rel_p, overrides))) and not _should_skip_indexed_file(rel_p, file):
+                                found_files[full] = (target["repo"], target["category"], base_dir, overrides)
             else:
                 try:
                     for entry in os.scandir(tpath):
-                        if not entry.name.startswith(".") and entry.is_file() and entry.name.lower().endswith(supported_extensions):
-                            if not _should_skip_indexed_file(entry.name, entry.name):
-                                found_files[os.path.abspath(entry.path)] = (target["repo"], target["category"], base_dir)
+                        if not entry.name.startswith(".") and entry.is_file():
+                            if (entry.name.lower().endswith(supported_extensions) or (overrides and match_language_override(entry.name, overrides))) and not _should_skip_indexed_file(entry.name, entry.name):
+                                found_files[os.path.abspath(entry.path)] = (target["repo"], target["category"], base_dir, overrides)
                 except Exception:
                     pass
 
@@ -157,7 +166,7 @@ def _sync_local_paths_internal(force: bool = False, repo_filter: str = None):
 
     def _produce_local_files(channel: BoundedChannel[ParsedFileItem]) -> None:
         nonlocal skipped_unchanged
-        for filepath, (repo, category, base_dir) in found_files.items():
+        for filepath, (repo, category, base_dir, overrides) in found_files.items():
             if channel.is_closed:
                 return
             try:
@@ -170,9 +179,9 @@ def _sync_local_paths_internal(force: bool = False, repo_filter: str = None):
                     continue  # Cached & unchanged
 
                 rel_path = os.path.relpath(filepath, base_dir).replace("\\", "/")
-                doc_type = "code" if is_code_file(filepath) else "doc"
-                lang = detect_language(filepath)
                 content = read_source_text(filepath)
+                lang = detect_language(rel_path, content=content, language_overrides=overrides or None)
+                doc_type = "code" if is_code_file(rel_path, language=lang) else "doc"
 
                 try:
                     points, symbols, summary_tuple, rels, routes, calls = proc_service.process_file_content(
@@ -183,16 +192,29 @@ def _sync_local_paths_internal(force: bool = False, repo_filter: str = None):
                         doc_type=doc_type,
                         category_override=category,
                         embed=False,
+                        language=lang,
+                        language_overrides=overrides or None,
                     )
                 except TypeError:
-                    points, symbols, summary_tuple, rels, routes, calls = proc_service.process_file_content(
-                        filepath=filepath,
-                        rel_path=rel_path,
-                        content=content,
-                        repo=repo,
-                        doc_type=doc_type,
-                        category_override=category,
-                    )
+                    try:
+                        points, symbols, summary_tuple, rels, routes, calls = proc_service.process_file_content(
+                            filepath=filepath,
+                            rel_path=rel_path,
+                            content=content,
+                            repo=repo,
+                            doc_type=doc_type,
+                            category_override=category,
+                            embed=False,
+                        )
+                    except TypeError:
+                        points, symbols, summary_tuple, rels, routes, calls = proc_service.process_file_content(
+                            filepath=filepath,
+                            rel_path=rel_path,
+                            content=content,
+                            repo=repo,
+                            doc_type=doc_type,
+                            category_override=category,
+                        )
 
                 if not channel.write(
                     ParsedFileItem(

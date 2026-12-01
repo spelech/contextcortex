@@ -3,6 +3,11 @@ import re
 from typing import Any, Callable, Dict, List, Optional, Set, Tuple
 
 from app.models.schemas import CodeChunk, CodeRelationship, CodeSymbol, ExtractionResult
+from app.services.chunking.cobol_sql_extractor import (
+    SQL_IGNORED_INCLUDES,
+    extract_sql_declared_tables,
+    iter_exec_sql_table_accesses,
+)
 from app.services.chunking.text_chunker import split_by_length
 from app.services.chunking.tree_sitter_loader import get_tree_sitter_parser
 
@@ -220,6 +225,7 @@ def extract_cobol_symbols_and_chunks(
     sections: List[Dict[str, Any]] = []
     paragraphs: List[Dict[str, Any]] = []
     records: List[Dict[str, Any]] = []
+    tables: List[Dict[str, Any]] = []
     ws_values: Dict[str, str] = {}
 
     current_division: Optional[str] = "DATA" if not has_program_header else None
@@ -373,44 +379,71 @@ def extract_cobol_symbols_and_chunks(
         return copybook_sym["name"] if copybook_sym else file_symbol
 
     header_lines = {p["id_line"] for p in programs} | {s["start_line"] for s in sections} | {p["start_line"] for p in paragraphs} | {r["start_line"] for r in records}
-    statements: List[Tuple[int, str]] = []
+    statements: List[Tuple[int, int, str]] = []
     buf_lines: List[str] = []
-    buf_start, in_exec_stmt = 1, False
+    buf_start, buf_end, in_exec_stmt = 1, 1, False
     for info in line_infos:
         txt = info["text"]
         if not txt or info["is_comment"]:
             continue
         upper_t = txt.upper()
         if not in_exec_stmt and buf_lines and (info["line"] in header_lines or _NEW_STMT_START_RE.match(txt)):
-            statements.append((buf_start, " ".join(buf_lines)))
+            statements.append((buf_start, buf_end, " ".join(buf_lines)))
             buf_lines = []
         if not buf_lines:
             buf_start = info["line"]
+        buf_end = info["line"]
         buf_lines.append(txt)
-        if re.search(r"\bEXEC\s+(?:SQL|CICS)\b", upper_t) and "END-EXEC" not in upper_t:
-            in_exec_stmt = True
+        if re.search(r"\bEXEC\s+(?:SQL|CICS)\b", upper_t):
+            if "END-EXEC" in upper_t:
+                statements.append((buf_start, buf_end, " ".join(buf_lines)))
+                buf_lines = []
+            else:
+                in_exec_stmt = True
         elif in_exec_stmt:
             if "END-EXEC" in upper_t:
                 in_exec_stmt = False
-                statements.append((buf_start, " ".join(buf_lines)))
+                statements.append((buf_start, buf_end, " ".join(buf_lines)))
                 buf_lines = []
         elif txt.endswith(".") or len(buf_lines) >= 6:
-            statements.append((buf_start, " ".join(buf_lines)))
+            statements.append((buf_start, buf_end, " ".join(buf_lines)))
             buf_lines = []
     if buf_lines:
-        statements.append((buf_start, " ".join(buf_lines)))
+        statements.append((buf_start, buf_end, " ".join(buf_lines)))
+
+    # Detect DCLGEN / DDL `EXEC SQL DECLARE <table> TABLE (...) END-EXEC` symbols
+    for tbl in extract_sql_declared_tables(statements, lines):
+        s_line, e_line, full_tbl = tbl["start_line"], tbl["end_line"], tbl["full_symbol"]
+        node_text = "\n".join(lines[s_line - 1:e_line])
+        symbols_raw.append({
+            "name": tbl["name"], "full_symbol": full_tbl, "kind": "table_definition",
+            "start_line": s_line, "end_line": e_line, "signature": tbl["signature"],
+            "filepath": filepath, "repo": repo, "language": "cobol",
+        })
+        outline_items.append({"name": full_tbl, "kind": "table_definition", "start_line": s_line, "end_line": e_line})
+        if len(node_text) <= max_chunk_chars:
+            chunks_raw.append({"symbol": full_tbl, "kind": "table_definition", "heading": f"{full_tbl} (table_definition)", "content": node_text, "start_line": s_line, "end_line": e_line})
+        else:
+            for sc in split_by_length(node_text, heading=f"{full_tbl} (table_definition)", max_chars=max_chunk_chars):
+                sc.update({"symbol": full_tbl, "kind": "table_definition", "start_line": s_line + sc.get("start_line", 1) - 1, "end_line": s_line + sc.get("end_line", e_line - s_line + 1) - 1})
+                chunks_raw.append(sc)
 
     relationships_raw: List[Dict[str, Any]] = []
     def _add_rel(src: str, tgt: str, rtype: str, ln: int) -> None:
         relationships_raw.append({"repo": repo, "source_filepath": filepath, "source_symbol": src, "target_symbol": tgt, "relationship_type": rtype, "line_number": ln})
 
-    for stmt_line, stmt_text in statements:
+    for stmt_line, _stmt_end, stmt_text in statements:
         src_sym = _enclosing_source_name(stmt_line)
         for rx in (_COPY_STMT_RE, _SQL_INCLUDE_RE):
             for m_inc in rx.finditer(stmt_text):
                 raw_t = m_inc.group(1) or m_inc.group(2)
                 if raw_t:
-                    _add_rel(src_sym, _normalize_copybook_target(raw_t), "IMPORTS", stmt_line)
+                    norm_t = _normalize_copybook_target(raw_t)
+                    if rx is _SQL_INCLUDE_RE and norm_t in SQL_IGNORED_INCLUDES:
+                        continue
+                    _add_rel(src_sym, norm_t, "IMPORTS", stmt_line)
+        for tbl_name, rel_type in iter_exec_sql_table_accesses(stmt_text):
+            _add_rel(src_sym, tbl_name, rel_type, stmt_line)
         for m_cics in _CICS_XFER_RE.finditer(stmt_text):
             raw_p = (m_cics.group(1) or m_cics.group(2) or "").strip().upper()
             if raw_p:

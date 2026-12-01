@@ -121,6 +121,22 @@ def ensure_git_repositories_columns(conn=None) -> None:
                     sa_conn.execute(text("ALTER TABLE git_repositories ADD COLUMN retain_commits_count INTEGER DEFAULT 20"))
                     sa_conn.commit()
                     logger.info("Migrated git_repositories: added retain_commits_count column")
+
+                res_lo_git = sa_conn.execute(
+                    text("SELECT column_name FROM information_schema.columns WHERE table_name='git_repositories' AND column_name='language_overrides'")
+                ).fetchone()
+                if not res_lo_git:
+                    sa_conn.execute(text("ALTER TABLE git_repositories ADD COLUMN language_overrides TEXT"))
+                    sa_conn.commit()
+                    logger.info("Migrated git_repositories: added language_overrides column")
+
+                res_lo_path = sa_conn.execute(
+                    text("SELECT column_name FROM information_schema.columns WHERE table_name='indexed_paths' AND column_name='language_overrides'")
+                ).fetchone()
+                if not res_lo_path:
+                    sa_conn.execute(text("ALTER TABLE indexed_paths ADD COLUMN language_overrides TEXT"))
+                    sa_conn.commit()
+                    logger.info("Migrated indexed_paths: added language_overrides column")
         else:
             raw_conn = get_db_connection()
             try:
@@ -133,6 +149,16 @@ def ensure_git_repositories_columns(conn=None) -> None:
                     raw_conn.execute("ALTER TABLE git_repositories ADD COLUMN retain_commits_count INTEGER DEFAULT 20")
                     raw_conn.commit()
                     logger.info("Migrated git_repositories: added retain_commits_count column")
+                if cols and "language_overrides" not in cols:
+                    raw_conn.execute("ALTER TABLE git_repositories ADD COLUMN language_overrides TEXT")
+                    raw_conn.commit()
+                    logger.info("Migrated git_repositories: added language_overrides column")
+
+                path_cols = [r["name"] for r in raw_conn.execute("PRAGMA table_info(indexed_paths)").fetchall()]
+                if path_cols and "language_overrides" not in path_cols:
+                    raw_conn.execute("ALTER TABLE indexed_paths ADD COLUMN language_overrides TEXT")
+                    raw_conn.commit()
+                    logger.info("Migrated indexed_paths: added language_overrides column")
             finally:
                 raw_conn.close()
     except Exception as e:

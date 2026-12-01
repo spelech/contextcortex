@@ -19,6 +19,7 @@ class RepoConfig(BaseModel):
     keep_shallow: bool = False
     retain_commits_count: int = 20
     webhook_secret: Optional[str] = None
+    language_overrides: Optional[Dict[str, str]] = None
 
 class LocalPathConfig(BaseModel):
     id: Optional[int] = None
@@ -28,6 +29,10 @@ class LocalPathConfig(BaseModel):
     category: Optional[str] = None
     repo: Optional[str] = None
     enabled: bool = True
+    language_overrides: Optional[Dict[str, str]] = None
+
+class LanguageOverridesRequest(BaseModel):
+    language_overrides: Optional[Dict[str, str]] = None
 
 # Code Analysis Models
 # API Route Discovery & Linking Models

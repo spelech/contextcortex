@@ -11,7 +11,14 @@ from fastapi.responses import JSONResponse, StreamingResponse
 from app.services.auth import Role
 from app.api.routers.auth import require_role
 
-from app.models.schemas import RepoConfig, LocalPathConfig, AutoSyncToggleRequest, KeepShallowToggleRequest, RetainCommitsRequest, SearchRequest
+from app.models.schemas import (
+    RepoConfig, LocalPathConfig, AutoSyncToggleRequest, KeepShallowToggleRequest,
+    RetainCommitsRequest, LanguageOverridesRequest, SearchRequest,
+)
+from app.services.chunking.tree_sitter_loader import parse_language_overrides
+from app.services.database.sync_config import (
+    insert_git_repository, insert_indexed_path, set_table_language_overrides,
+)
 import app.services.database as db_service
 import app.services.vector_store as vs_service
 import app.services.indexing as idx_service
@@ -44,15 +51,11 @@ router = APIRouter()
 async def api_get_repos():
     try:
         with db_service.get_db_connection() as conn:
-            rows = conn.execute("""
-                SELECT id, name, url, branch, commit_sha, status, last_error, last_synced, 
-                       auth_token, provider, auth_user, auto_sync, keep_shallow, retain_commits_count, webhook_secret
-                FROM git_repositories 
-                ORDER BY id DESC
-            """).fetchall()
+            rows = conn.execute("SELECT * FROM git_repositories ORDER BY id DESC").fetchall()
             result = []
             for r in rows:
                 item = dict(r)
+                item["language_overrides"] = parse_language_overrides(item.get("language_overrides")) or None
                 try:
                     f_count = conn.execute("SELECT COUNT(*) as c FROM indexed_files WHERE repo = ?", (item["name"],)).fetchone()["c"]
                 except Exception:
@@ -75,16 +78,8 @@ async def api_add_repo(repo: RepoConfig):
     try:
         effective_provider = gm_service.detect_git_provider(repo.url.strip(), repo.provider)
         with db_service.get_db_connection() as conn:
-            cursor = conn.cursor()
-            retain_count = repo.retain_commits_count if repo.retain_commits_count is not None else 20
-            cursor.execute(
-                """INSERT INTO git_repositories (name, url, branch, auth_token, provider, auth_user, auto_sync, keep_shallow, retain_commits_count, webhook_secret)
-                   VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
-                (repo.name.strip(), repo.url.strip(), repo.branch or "main", repo.auth_token, effective_provider, repo.auth_user,
-                 1 if repo.auto_sync else 0, 1 if repo.keep_shallow else 0, max(0, retain_count), repo.webhook_secret)
-            )
-            conn.commit()
-            repo_id = cursor.lastrowid
+            lo_dict = parse_language_overrides(repo.language_overrides)
+            repo_id = insert_git_repository(conn, repo, effective_provider, json.dumps(lo_dict) if lo_dict else None)
 
         sync_fn = _get_sync_fn()
         threading.Thread(
@@ -100,30 +95,21 @@ async def api_add_repo(repo: RepoConfig):
         logger.error(f"Error adding repo: {e}")
         return JSONResponse(status_code=500, content={"error": "Failed to add repository."})
 
-@router.patch(
-    "/admin/api/repos/{repo_id}/auto-sync",
-    dependencies=[Depends(require_role(Role.ADMIN))],
-)
+@router.patch("/admin/api/repos/{repo_id}/auto-sync", dependencies=[Depends(require_role(Role.ADMIN))])
 async def api_toggle_repo_auto_sync(repo_id: int, payload: AutoSyncToggleRequest):
     try:
-        updated = db_service.set_repo_auto_sync(repo_id, payload.auto_sync)
-        if not updated:
+        if not db_service.set_repo_auto_sync(repo_id, payload.auto_sync):
             return JSONResponse(status_code=404, content={"error": f"Repository with ID {repo_id} not found"})
         return {"status": "success", "id": repo_id, "repo_id": repo_id, "auto_sync": payload.auto_sync}
     except Exception as e:
         logger.error(f"Error toggling auto-sync for repo {repo_id}: {e}")
         return JSONResponse(status_code=500, content={"error": "Failed to toggle auto-sync for repository."})
 
-@router.patch(
-    "/admin/api/repos/{repo_id}/keep-shallow",
-    dependencies=[Depends(require_role(Role.ADMIN))],
-)
+@router.patch("/admin/api/repos/{repo_id}/keep-shallow", dependencies=[Depends(require_role(Role.ADMIN))])
 async def api_toggle_repo_keep_shallow(repo_id: int, payload: KeepShallowToggleRequest):
     try:
         with db_service.get_db_connection() as conn:
-            cursor = conn.cursor()
-            val = 1 if payload.keep_shallow else 0
-            res = cursor.execute("UPDATE git_repositories SET keep_shallow = ? WHERE id = ?", (val, repo_id))
+            res = conn.execute("UPDATE git_repositories SET keep_shallow = ? WHERE id = ?", (1 if payload.keep_shallow else 0, repo_id))
             conn.commit()
             if res.rowcount == 0:
                 return JSONResponse(status_code=404, content={"error": f"Repository with ID {repo_id} not found"})
@@ -132,10 +118,7 @@ async def api_toggle_repo_keep_shallow(repo_id: int, payload: KeepShallowToggleR
         logger.error(f"Error toggling keep-shallow for repo {repo_id}: {e}")
         return JSONResponse(status_code=500, content={"error": "Failed to toggle keep-shallow for repository."})
 
-@router.patch(
-    "/admin/api/repos/{repo_id}/retain-commits",
-    dependencies=[Depends(require_role(Role.ADMIN))],
-)
+@router.patch("/admin/api/repos/{repo_id}/retain-commits", dependencies=[Depends(require_role(Role.ADMIN))])
 async def api_update_repo_retain_commits(repo_id: int, payload: RetainCommitsRequest):
     try:
         with db_service.get_db_connection() as conn:
@@ -154,6 +137,17 @@ async def api_update_repo_retain_commits(repo_id: int, payload: RetainCommitsReq
     except Exception as e:
         logger.error(f"Error updating retain_commits_count for repo {repo_id}: {e}")
         return JSONResponse(status_code=500, content={"error": "Failed to update retain_commits_count for repository."})
+
+@router.patch("/admin/api/repos/{repo_id}/language-overrides", dependencies=[Depends(require_role(Role.ADMIN))])
+async def api_update_repo_language_overrides(repo_id: int, payload: LanguageOverridesRequest):
+    try:
+        lo_dict = set_table_language_overrides("git_repositories", repo_id, payload.language_overrides)
+        if lo_dict is None:
+            return JSONResponse(status_code=404, content={"error": f"Repository with ID {repo_id} not found"})
+        return {"status": "success", "id": repo_id, "repo_id": repo_id, "language_overrides": lo_dict or None}
+    except Exception as e:
+        logger.error(f"Error updating language_overrides for repo {repo_id}: {e}")
+        return JSONResponse(status_code=500, content={"error": "Failed to update language_overrides for repository."})
 
 @router.post(
     "/admin/api/repos/{repo_id}/sync",
@@ -315,7 +309,12 @@ async def api_get_paths():
     try:
         with db_service.get_db_connection() as conn:
             rows = conn.execute("SELECT * FROM indexed_paths ORDER BY id DESC").fetchall()
-            return [dict(r) for r in rows]
+            out = []
+            for r in rows:
+                item = dict(r)
+                item["language_overrides"] = parse_language_overrides(item.get("language_overrides")) or None
+                out.append(item)
+            return out
     except Exception as e:
         logger.error(f"Error getting paths: {e}")
         return JSONResponse(status_code=500, content={"error": "Failed to get paths."})
@@ -340,13 +339,8 @@ async def api_add_path(config: LocalPathConfig):
             return JSONResponse(status_code=400, content={"error": f"Path '{resolved}' does not exist on disk."})
 
         with db_service.get_db_connection() as conn:
-            cursor = conn.cursor()
-            cursor.execute(
-                "INSERT INTO indexed_paths (path, type, recursive, category, repo) VALUES (?, ?, ?, ?, ?)",
-                (resolved, config.type, 1 if config.recursive else 0, config.category, config.repo or "local")
-            )
-            conn.commit()
-            path_id = cursor.lastrowid
+            lo_dict = parse_language_overrides(config.language_overrides)
+            path_id = insert_indexed_path(conn, resolved, config, json.dumps(lo_dict) if lo_dict else None)
 
         threading.Thread(target=idx_service.run_full_indexing).start()
         return {"status": "success", "id": path_id, "path": resolved}
@@ -355,6 +349,17 @@ async def api_add_path(config: LocalPathConfig):
     except Exception as e:
         logger.error(f"Error adding path: {e}")
         return JSONResponse(status_code=500, content={"error": "Failed to add path."})
+
+@router.patch("/admin/api/paths/{path_id}/language-overrides", dependencies=[Depends(require_role(Role.ADMIN))])
+async def api_update_path_language_overrides(path_id: int, payload: LanguageOverridesRequest):
+    try:
+        lo_dict = set_table_language_overrides("indexed_paths", path_id, payload.language_overrides)
+        if lo_dict is None:
+            return JSONResponse(status_code=404, content={"error": f"Path with ID {path_id} not found"})
+        return {"status": "success", "id": path_id, "language_overrides": lo_dict or None}
+    except Exception as e:
+        logger.error(f"Error updating language_overrides for path {path_id}: {e}")
+        return JSONResponse(status_code=500, content={"error": "Failed to update language_overrides for path."})
 
 @router.delete("/admin/api/paths/{path_id}", dependencies=[Depends(require_role(Role.ADMIN))])
 async def api_delete_path(path_id: int):

@@ -31,10 +31,11 @@ _LANGUAGE_ALIASES = {
     "ts": "typescript", "tsx": "typescript",
     "js": "javascript", "jsx": "javascript", "mjs": "javascript", "cjs": "javascript",
     "cbl": "cobol", "cob": "cobol", "cpy": "cobol",
+    "jcl": "jcl", "proc": "jcl",
     "golang": "go", "rs": "rust",
     "cpp": "cpp", "cc": "cpp", "cxx": "cpp", "hpp": "cpp", "h": "cpp", "c": "cpp",
 }
-_CODE_EXTENSIONS = {"cs", "py", "ts", "tsx", "js", "jsx", "mjs", "cjs", "cbl", "cob", "cpy", "go", "rs",
+_CODE_EXTENSIONS = {"cs", "py", "ts", "tsx", "js", "jsx", "mjs", "cjs", "cbl", "cob", "cpy", "jcl", "proc", "go", "rs",
                     "java", "cpp", "cc", "cxx", "hpp", "h", "c"}
 
 

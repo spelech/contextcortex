@@ -209,6 +209,8 @@ def process_file_content(
     category_override: Optional[str] = None,
     provider: Optional[str] = None,
     embed: bool = True,
+    language: Optional[str] = None,
+    language_overrides: Optional[Dict[str, str]] = None,
 ) -> Tuple[List[VectorDocument], List[Dict[str, Any]], Tuple, List[Dict[str, Any]], List[Dict[str, Any]], List[Dict[str, Any]]]:
     """Processes a single file into vector documents, AST symbols, summary metadata, AST relationships, API routes, and client calls."""
     if _resolve_cached_or_compute_embeddings is not _DEFAULT_RESOLVE_CACHED_OR_COMPUTE:
@@ -223,7 +225,9 @@ def process_file_content(
     rel_path = (rel_path or "").replace("\\", "/")
     if "://" in filepath:
         filepath = filepath.replace("\\", "/")
-    language = detect_language(filepath)
+    language = (language or "").strip().lower() or detect_language(
+        rel_path or filepath, content=content, language_overrides=language_overrides
+    )
     title = os.path.basename(filepath.replace("\\", "/"))
     folder = os.path.dirname(rel_path).replace("\\", "/") or "root"
     category = category_override or folder
@@ -254,7 +258,9 @@ def process_file_content(
         summary_tuple = (filepath, repo, title, folder, category, json.dumps([]), json.dumps([]), json.dumps([]), None, mtime)
         return points, ast_symbols, summary_tuple, ast_relationships, api_routes, api_calls
 
-    if not is_pdf_file and content_bytes_len > summary_threshold:
+    # Fixed-80-column mainframe COBOL/JCL members can exceed 500 KB due to space padding; allow full AST extraction up to 5 MB.
+    effective_summary_threshold = max(summary_threshold, 5 * 1024 * 1024) if language in ("cobol", "jcl") else summary_threshold
+    if not is_pdf_file and content_bytes_len > effective_summary_threshold:
         mtime = 0.0
         summary_text = None
         if summary_enabled:
@@ -369,7 +375,10 @@ def process_file_content(
                 ))
 
     else:
-        ast_result = extract_symbols_and_chunks(content, filepath, repo=repo, max_chunk_chars=CODE_CHUNK_SIZE)
+        ast_result = extract_symbols_and_chunks(
+            content, filepath, repo=repo, max_chunk_chars=CODE_CHUNK_SIZE,
+            language=language, language_overrides=language_overrides,
+        )
         chunks = [c.model_dump() for c in ast_result.chunks]
         ast_symbols = [s.model_dump() for s in ast_result.symbols]
         ast_relationships = [r.model_dump() for r in ast_result.relationships]

@@ -8,7 +8,13 @@ from app.services.chunking.route_specificity import is_test_route_file
 from app.services.database import get_db_connection
 from app.services.git_manager import format_git_permalink
 from app.services.source_paths import LocalSourceRoots
-from app.services.trace_call_filters import classify_caller_match, is_cobol_file, member_visible_from
+from app.services.trace_call_filters import (
+    classify_caller_match,
+    find_relationship_fallback_target,
+    is_cobol_file,
+    load_indexed_file_languages,
+    member_visible_from,
+)
 from app.services.trace_http_boundaries import make_http_boundary_resolver
 from app.services.trace_target_lookup import trace_not_found
 
@@ -93,20 +99,8 @@ def trace_symbol_path(
                 short_target = target_sym.split(".")[-1] if "." in target_sym else target_sym
 
         if not symbols_found:
-            # The full name only: a qualified name must not fall back to every method with the same short name.
-            rel_hit = conn.execute(
-                "SELECT source_symbol, target_symbol FROM ast_relationships WHERE (source_symbol = ? OR target_symbol = ?)"
-                + repo_sql + " LIMIT 1", [target_sym, target_sym] + repo_arg).fetchone()
-            if not rel_hit:
-                rel_hit = conn.execute(
-                    "SELECT source_symbol, target_symbol FROM ast_relationships "
-                    "WHERE (LOWER(source_symbol) = LOWER(?) OR LOWER(target_symbol) = LOWER(?))"
-                    + repo_sql + " LIMIT 1",
-                    [target_sym, target_sym] + repo_arg,
-                ).fetchone()
-                if rel_hit:
-                    target_sym = rel_hit["source_symbol"] if (rel_hit["source_symbol"] or "").upper() == target_sym.upper() else rel_hit["target_symbol"]
-                    short_target = target_sym.split(".")[-1] if "." in target_sym else target_sym
+            target_sym, rel_hit = find_relationship_fallback_target(conn, target_sym, repo_sql, repo_arg)
+            short_target = target_sym.split(".")[-1] if "." in target_sym else target_sym
             if not rel_hit:
                 return json.dumps(trace_not_found(conn, target_sym, short_target, repo), separators=(",", ":"))
 
@@ -126,7 +120,7 @@ def trace_symbol_path(
     with _db_conn() as conn:
         repo_symbols = [
             dict(r) for r in conn.execute(
-                "SELECT id, repo, filepath, name, full_symbol, kind, start_line, end_line, signature FROM ast_symbols" + bfs_clause,
+                "SELECT id, repo, filepath, name, full_symbol, kind, start_line, end_line, signature, language FROM ast_symbols" + bfs_clause,
                 bfs_args,
             ).fetchall()
         ]
@@ -134,6 +128,7 @@ def trace_symbol_path(
             "SELECT source_symbol, source_filepath, target_symbol FROM ast_relationships WHERE relationship_type = 'IMPLEMENTS'" + (" AND repo = ?" if bfs_repo else ""),
             bfs_args,
         ).fetchall()
+        file_languages = load_indexed_file_languages(conn, bfs_clause, bfs_args, _rel_path)
 
     sym_by_id: Dict[int, dict] = {s["id"]: s for s in repo_symbols if s.get("id") is not None}
     syms_by_full: Dict[str, List[dict]] = {}
@@ -146,6 +141,8 @@ def trace_symbol_path(
 
     for s in repo_symbols:
         s["_clean_fp"] = _rel_path(s.get("filepath"))
+        if s.get("language") and s["_clean_fp"] not in file_languages:
+            file_languages[s["_clean_fp"]] = str(s["language"]).strip().lower()
         s["_test"] = is_test_route_file(s["_clean_fp"])
         full_s, name_s = s.get("full_symbol"), s.get("name")
         if full_s:
@@ -305,8 +302,15 @@ def trace_symbol_path(
         return False
 
     def _unresolved_call(callee_sym: str, row) -> bool:
-        """A call (not a COBOL CALL) to no indexed symbol: a library call, an ambiguous name, or only test doubles match."""
-        if include_unresolved or (row["relationship_type"] or "calls").upper() != "CALLS" or is_cobol_file(_rel_path(row["source_filepath"])):
+        """A call (not a COBOL/JCL CALL) to no indexed symbol: a library call, an ambiguous name, or only test doubles match."""
+        src_rel = _rel_path(row["source_filepath"])
+        src_lang = file_languages.get(src_rel)
+        if (
+            include_unresolved
+            or (row["relationship_type"] or "calls").upper() != "CALLS"
+            or is_cobol_file(src_rel, language=src_lang)
+            or src_lang == "jcl"
+        ):
             return False
         hits = syms_by_full.get(callee_sym) or [s for s in syms_by_name.get(callee_sym, []) if not s.get("full_symbol")]
         return not any(not (hide_tests and s["_test"]) for s in hits)
@@ -424,7 +428,7 @@ def trace_symbol_path(
                 curr_candidates = _resolve_symbol_candidates(curr_sym)
                 curr_ids_list = [c["id"] for c in curr_candidates if c.get("id") is not None]
                 for c in curr_candidates:
-                    if c.get("kind") == "program_definition" and c.get("name"):
+                    if c.get("kind") in ("program_definition", "job", "procedure") and c.get("name"):
                         prog_prefix = f"{c['name']}."
                         for s in repo_symbols:
                             if (s.get("full_symbol") or "").startswith(prog_prefix) and s.get("id") is not None and s["id"] not in curr_ids_list:

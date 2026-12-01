@@ -115,7 +115,7 @@ def synthesize_architecture(repo: Optional[str] = None) -> str:
             lang_map = {
                 "python": "Python", "typescript": "TypeScript", "tsx": "TypeScript (TSX)",
                 "javascript": "JavaScript", "go": "Go", "csharp": "C#", "c_sharp": "C#",
-                "cobol": "COBOL", "cpp": "C++", "rust": "Rust", "ruby": "Ruby",
+                "cobol": "COBOL", "jcl": "JCL", "cpp": "C++", "rust": "Rust", "ruby": "Ruby",
                 "markdown": "Markdown", "toml": "TOML",
             }
             lang = lang_map.get(raw_lang.lower(), raw_lang.capitalize())
