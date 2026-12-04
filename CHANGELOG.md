@@ -1,5 +1,21 @@
 # Changelog
 
+## [3.0.0](https://github.com/spelech/contextcortex/compare/v2.29.1...v3.0.0) (2026-12-04)
+
+
+### ⚠ BREAKING CHANGES
+
+* Dense vector embeddings are now reserved exclusively for non-code files (doc, pdf, summary). Code indexing, search, and diagnostics operate via AST symbols, ripgrep, and lexical FTS/BM25 without code embeddings, and existing indexes re-index once on startup (INDEX_FORMAT_VERSION=2).
+
+### Features
+
+* reserve dense embeddings for non-code files ([7397626](https://github.com/spelech/contextcortex/commit/739762649cce5f1e16c0598fc8a8dc4ba70823d2))
+
+
+### Bug Fixes
+
+* **db:** resolve [#248](https://github.com/spelech/contextcortex/issues/248) (avoid PRAGMA probe on PostgreSQL in table_has_column) ([#249](https://github.com/spelech/contextcortex/issues/249)) ([4256995](https://github.com/spelech/contextcortex/commit/4256995c2406625e1f8cec1ef5ef67dee1c4188b))
+
 ## [2.29.1](https://github.com/spelech/contextcortex/compare/v2.29.0...v2.29.1) (2026-12-01)
 
 
