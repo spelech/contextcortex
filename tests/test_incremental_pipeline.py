@@ -26,17 +26,16 @@ def setup_pipeline_env(tmp_path, monkeypatch):
     monkeypatch.setattr("app.services.database.CACHE_DB_PATH", test_db)
     monkeypatch.setattr("app.services.database.connection.CACHE_DB_PATH", test_db)
 
-    chroma_storage = str(tmp_path / "chroma_pipeline_data")
-    monkeypatch.setenv("CHROMA_STORAGE_PATH", chroma_storage)
-    monkeypatch.setenv("VECTOR_STORE_PROVIDER", "chroma")
-    monkeypatch.setenv("VECTOR_STORE_MODE", "persistent")
-    monkeypatch.setenv("VECTOR_STORE_STORAGE_PATH", chroma_storage)
+    qdrant_storage = str(tmp_path / "qdrant_pipeline_data")
+    monkeypatch.setenv("VECTOR_STORE_PROVIDER", "qdrant")
+    monkeypatch.setenv("VECTOR_STORE_MODE", "embedded")
+    monkeypatch.setenv("VECTOR_STORE_STORAGE_PATH", qdrant_storage)
 
     init_db()
     set_vector_store_db_config(
-        provider="chroma",
-        mode="persistent",
-        storage_path=chroma_storage,
+        provider="qdrant",
+        mode="embedded",
+        storage_path=qdrant_storage,
         url="",
         collection="pipeline_test_coll",
     )
@@ -44,7 +43,7 @@ def setup_pipeline_env(tmp_path, monkeypatch):
 
     yield {
         "db_path": test_db,
-        "chroma_path": chroma_storage,
+        "qdrant_path": qdrant_storage,
         "tmp_path": tmp_path,
     }
 
@@ -282,6 +281,11 @@ def test_full_incremental_sync_pipeline(tmp_path):
     if arch_spec_file.exists():
         arch_spec_file.unlink()
 
+    (repo_source_dir / "docs" / "payments_guide.md").write_text(
+        "# Payments Guide\n\nCredit card payment workflows and error handling.\n",
+        encoding="utf-8",
+    )
+
     sha_v3_delta = "sha_delta_3333333333333333"
 
     with get_db_connection() as conn:
@@ -308,9 +312,10 @@ def test_full_incremental_sync_pipeline(tmp_path):
          patch("app.services.indexing.processor.get_hybrid_embeddings_batch", side_effect=tracked_embed_batch):
         sync_single_git_repo(1)
 
-    assert len(processed_paths) == 2
+    assert len(processed_paths) == 3
     assert "mock-repo://src/auth.py" in processed_paths
     assert "mock-repo://src/payments.py" in processed_paths
+    assert "mock-repo://docs/payments_guide.md" in processed_paths
     assert "mock-repo://src/unchanged_utils.py" not in processed_paths
     assert "mock-repo://docs/overview.md" not in processed_paths
     assert "mock-repo://docs/Data Models.md" not in processed_paths

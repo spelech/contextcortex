@@ -236,7 +236,7 @@ class QdrantVectorStore(VectorStore):
                 except (ValueError, AttributeError):
                     point_id = str(uuid.uuid5(uuid.NAMESPACE_DNS, doc_id))
 
-                if dense_vec is None and text:
+                if dense_vec is None and text and payload.get("doc_type") != "code":
                     dense_vec = get_dense_embedding(text)
 
                 if dense_vec is not None and expected_dim is not None and len(dense_vec) != expected_dim:

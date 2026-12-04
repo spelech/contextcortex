@@ -242,6 +242,9 @@ class ChromaVectorStore(VectorStore):
                     dense_vec = doc.dense_vector
                     raw_payload = doc.to_payload()
 
+                if raw_payload.get("doc_type") == "code" and dense_vec is None:
+                    continue
+
                 if dense_vec is None and text:
                     dense_vec = get_dense_embedding(text)
 
@@ -249,6 +252,9 @@ class ChromaVectorStore(VectorStore):
                 embeddings.append(dense_vec if dense_vec is not None else [0.0] * 384)
                 documents_text.append(text)
                 metadatas.append(_sanitize_metadata(raw_payload))
+
+            if not ids:
+                return True
 
             effective_batch_size = max(1, batch_size)
             for i in range(0, len(ids), effective_batch_size):

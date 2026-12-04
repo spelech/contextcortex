@@ -151,7 +151,7 @@ def test_execute_hybrid_search_end_to_end_real(tmp_path, monkeypatch):
     assert data["dense_weight"] == 0.65
     assert data["search_mode"] == "hybrid"
     assert len(data["results"]) >= 1
-    assert any(r["payload"].get("symbol") == "authenticate_jwt_user" for r in data["results"])
+    assert any("authenticate_jwt_user" in (r["payload"].get("symbol") or "") for r in data["results"])
 
 
 

@@ -169,14 +169,14 @@ _DEFAULT_RESOLVE_CACHED_OR_COMPUTE = _resolve_cached_or_compute_embeddings
 
 
 def embed_points_across_files(points: List[VectorDocument]) -> None:
-    """Computes and populates dense/sparse embeddings across a multi-file batch of VectorDocuments."""
+    """Computes and populates dense/sparse embeddings for non-code VectorDocuments."""
     if not points:
         return
 
     pending: List[Tuple[VectorDocument, str, str]] = []
     for pt in points:
         embed_text = pt.metadata.pop("_embed_text", None) if isinstance(pt.metadata, dict) else None
-        if pt.dense_vector is not None:
+        if pt.doc_type == "code" or pt.dense_vector is not None:
             continue
         raw_content = (pt.text or "").strip()
         formatted = embed_text or raw_content
@@ -388,31 +388,18 @@ def process_file_content(
         headings = [s["name"] for s in ast_symbols]
         keywords = extract_keywords_from_text(content, title, headings, [language])
 
-        texts_to_embed = [
-            f"Repo: {repo}\nFile: {rel_path}\nLanguage: {language}\n"
-            f"Symbol: {chunk.get('symbol') or title}\n"
-            f"Code:\n{chunk['content'].strip()}"
-            for chunk in valid_chunks
-        ]
-
-        if texts_to_embed:
-            batch_vecs = _resolve_cached_or_compute_embeddings(valid_chunks, texts_to_embed) if embed else []
+        if valid_chunks:
             for idx, chunk in enumerate(valid_chunks):
                 point_id = get_chunk_uuid(repo, rel_path, idx)
                 github_url = format_git_permalink(git_url, commit_sha, rel_path, chunk.get("start_line"), chunk.get("end_line"), provider=provider)
                 symbol_label = chunk.get("symbol") or title
 
-                bv = batch_vecs[idx] if idx < len(batch_vecs) and isinstance(batch_vecs[idx], dict) else {}
-                chunk_meta = {"kind": chunk.get("kind", "code")}
-                if not embed:
-                    chunk_meta["_embed_text"] = texts_to_embed[idx]
-
                 points.append(VectorDocument(
                     id=point_id,
                     text=chunk["content"].strip("\r\n"),
-                    dense_vector=bv.get("dense"),
-                    sparse_indices=bv.get("sparse_indices"),
-                    sparse_values=bv.get("sparse_values"),
+                    dense_vector=None,
+                    sparse_indices=None,
+                    sparse_values=None,
                     repo=repo,
                     doc_type="code",
                     language=language,
@@ -426,7 +413,7 @@ def process_file_content(
                     end_line=chunk.get("end_line", 1),
                     github_url=github_url,
                     permalink_url=github_url,
-                    metadata=chunk_meta,
+                    metadata={"kind": chunk.get("kind", "code")},
                 ))
 
     filepath_norm = os.path.normpath(os.path.abspath(filepath))

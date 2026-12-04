@@ -301,7 +301,7 @@ class ChannelIngestionPipeline:
         for item in items:
             for pt in item.points:
                 embed_text = pt.metadata.pop("_embed_text", None) if isinstance(pt.metadata, dict) else None
-                if pt.dense_vector is not None:
+                if pt.doc_type == "code" or pt.dense_vector is not None:
                     continue
                 raw_content = (pt.text or "").strip()
                 formatted = embed_text or raw_content
@@ -464,11 +464,15 @@ class ChannelIngestionPipeline:
                     pt.dense_vector = bv.get("dense")
                     pt.sparse_indices = bv.get("sparse_indices")
                     pt.sparse_values = bv.get("sparse_values")
+                embeddable_ids = {id(pt) for pt, _ in batch.point_hashes}
                 for item in batch.items:
-                    if any(pt.dense_vector is None for pt in item.points):
-                        skipped = sum(1 for pt in item.points if pt.dense_vector is None)
-                        logger.warning(f"Skipping {skipped} unembedded chunk(s) in file '{item.rel_path or item.filepath}'.")
-                        item.points = [pt for pt in item.points if pt.dense_vector is not None]
+                    failed_ids = {
+                        id(pt) for pt in item.points
+                        if id(pt) in embeddable_ids and pt.dense_vector is None
+                    }
+                    if failed_ids:
+                        logger.warning(f"Skipping {len(failed_ids)} unembedded chunk(s) in file '{item.rel_path or item.filepath}'.")
+                        item.points = [pt for pt in item.points if id(pt) not in failed_ids]
             if self.batch_lifecycle_hook is not None:
                 self.batch_lifecycle_hook("embed_done", batch.items, len(batch.unseen_hashes))
             self.persist_batch_fn(batch.items)

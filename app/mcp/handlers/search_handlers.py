@@ -187,13 +187,13 @@ def _execute_search_sync(
 
 async def handle_search(
     query: Annotated[str, Field(description="Natural-language code/doc concept or exact identifier (e.g. 'JWT bearer validation' or 'OrderProcessor.retry_payment') across Python, TypeScript/JS/TSX, C#, COBOL, Go, Rust, Java, C/C++, Markdown, ADRs, and PDFs.")],
-    scope: Annotated[Literal["code", "docs", "all"], Field(description="Retrieval scope: 'code' (AST code chunks), 'docs' (Markdown, ADRs, PDFs), or 'all' (default, searches both).")] = "all",
+    scope: Annotated[Literal["code", "docs", "all"], Field(description="Retrieval scope: 'code' (AST symbols, ripgrep, and FTS/BM25), 'docs' (Markdown, ADRs, and PDFs with semantic + lexical search), or 'all' (default, searches both).")] = "all",
     repo: Annotated[Optional[str], Field(description="Optional repository name, documentation vault, or 'local_storage' filter.")] = None,
     language: Annotated[Optional[str], Field(description="Optional language filter for code results (e.g. 'python', 'typescript', 'tsx', 'csharp', 'cobol', 'go', 'rust', 'java', 'cpp', 'c').")] = None,
     category: Annotated[Optional[str], Field(description="Optional document category filter (e.g. 'architecture', 'runbook', 'notes').")] = None,
     tag: Annotated[Optional[str], Field(description="Optional frontmatter tag filter.")] = None,
-    mode: Annotated[Optional[str], Field(description="Retrieval mode: 'hybrid' (default), 'semantic' ('vector'), or 'lexical' ('keyword', 'bm25', 'fts').")] = "hybrid",
-    dense_weight: Annotated[Optional[float], Field(description="Optional fusion weight in 0.0..1.0 between lexical BM25 (0.0) and dense semantic vectors (1.0); default 0.5 balanced.")] = None,
+    mode: Annotated[Optional[str], Field(description="Retrieval mode for non-code docs: 'hybrid' (default), 'semantic' ('vector'), or 'lexical' ('keyword', 'bm25', 'fts'). Code scope always uses AST + ripgrep + lexical FTS/BM25.")] = "hybrid",
+    dense_weight: Annotated[Optional[float], Field(description="Optional fusion weight in 0.0..1.0 between lexical BM25 (0.0) and dense semantic vectors (1.0) for non-code docs; default 0.5 balanced.")] = None,
     limit: Annotated[int, Field(description="Maximum chunks per page, clamped to 1..25 (default 5).")] = 5,
     offset: Annotated[int, Field(description="0-based result offset for pagination (default 0). Advance using next_offset when has_more is True.")] = 0,
     max_snippet_chars: Annotated[int, Field(description="Maximum characters per returned snippet, clamped to 200..6000 (default 2000).")] = 2000,

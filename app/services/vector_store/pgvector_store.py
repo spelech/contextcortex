@@ -121,7 +121,7 @@ class PgVectorStore(VectorStore):
                     if isinstance(payload.get(pk), str):
                         payload[pk] = payload[pk].replace("\x00", "").replace("\\", "/")
 
-            if dense_vec is None and text_content:
+            if dense_vec is None and text_content and doc_type != "code":
                 missing_embed.append((len(records), text_content))
 
             if "content" not in payload and text_content:

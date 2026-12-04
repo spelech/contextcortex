@@ -14,7 +14,6 @@ from typing import Any, Dict, List, Optional, Set
 from app.services.diagnostic_error_terms import is_data_value_token
 from app.services.graph_traversal import trace_symbol_path
 from app.services.search_ranking import (
-    PLAIN_LANGUAGE_DIAGNOSTIC_DENSE_WEIGHT,
     hybrid_candidate_limit,
     is_low_signal_diagnostic_hit,
 )
@@ -198,17 +197,8 @@ def diagnostic_search_kwargs(
     limit: int,
     has_resolved_identifiers: Optional[bool] = None,
 ) -> Dict[str, Any]:
-    """Returns expanded candidate pool limit and semantic mode for plain-language bug reports."""
-    sig = signals or {}
-    if has_resolved_identifiers is not None:
-        has_identifiers = bool(has_resolved_identifiers)
-    else:
-        has_identifiers = bool(sig.get("symbols") or sig.get("exceptions") or sig.get("routes") or frames)
-    kwargs: Dict[str, Any] = {"limit": hybrid_candidate_limit(limit)}
-    if not has_identifiers:
-        kwargs["dense_weight"] = PLAIN_LANGUAGE_DIAGNOSTIC_DENSE_WEIGHT
-        kwargs["search_mode"] = "semantic"
-    return kwargs
+    """Returns expanded candidate pool limit and lexical mode for code diagnostics."""
+    return {"limit": hybrid_candidate_limit(limit), "search_mode": "lexical"}
 
 
 def keep_semantic_hit(
@@ -256,8 +246,7 @@ def run_plain_language_diagnosis(
         doc_type="code",
         limit=limit,
         per_query_limit=hybrid_candidate_limit(limit),
-        dense_weight=PLAIN_LANGUAGE_DIAGNOSTIC_DENSE_WEIGHT,
-        search_mode="hybrid",
+        search_mode="lexical",
         filter_fn=lambda p: keep_semantic_hit(p, repo, set(), query_text=issue_text),
         min_raw_score=PLAIN_LANGUAGE_HYBRID_MIN_SCORE,
     )

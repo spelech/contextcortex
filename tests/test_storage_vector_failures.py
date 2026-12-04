@@ -139,11 +139,11 @@ def test_upsert_false_returns_500_rolls_back_disk_and_allows_retry(storage_app, 
     from app.services.vector_store import get_vector_store
 
     client, service = storage_app
-    original = "def original():\n    return 'original indexed content'\n"
-    path = service.resolve_safe_path("example.py")
+    original = "# Original Note\nOriginal indexed content.\n"
+    path = service.resolve_safe_path("example.md")
     if existing:
         response = client.post("/admin/api/storage/upload", json={
-            "path": "example.py", "content": original,
+            "path": "example.md", "content": original,
         })
         assert response.status_code == 200
         assert response.json()["chunks_indexed"] > 0
@@ -156,8 +156,8 @@ def test_upsert_false_returns_500_rolls_back_disk_and_allows_retry(storage_app, 
     request = client.put if existing else client.post
     endpoint = "/admin/api/storage/file" if existing else "/admin/api/storage/upload"
     response = request(endpoint, json={
-        "path": "example.py",
-        "content": "def replacement():\n    return 'WRONG_DIMENSION'\n",
+        "path": "example.md",
+        "content": "# Replacement Note\nWRONG_DIMENSION\n",
     })
     # This disturbance must reach real Qdrant upsert, not fail during embedding.
     assert "Error upserting documents into Qdrant collection" in caplog.text
@@ -168,13 +168,13 @@ def test_upsert_false_returns_500_rolls_back_disk_and_allows_retry(storage_app, 
     assert_metadata(path)
     assert vector_count(store, path) == 0
     if existing:
-        assert client.get("/admin/api/storage/file", params={"path": "example.py"}).json()["content"] == original
+        assert client.get("/admin/api/storage/file", params={"path": "example.md"}).json()["content"] == original
         # Reindex the restored file directly: it must not be skipped as already indexed.
-        result = service.index_file("example.py")
+        result = service.index_file("example.md")
         assert result["chunks_indexed"] > 0
     else:
-        assert client.get("/admin/api/storage/file", params={"path": "example.py"}).status_code == 404
-        response = request(endpoint, json={"path": "example.py", "content": original})
+        assert client.get("/admin/api/storage/file", params={"path": "example.md"}).status_code == 404
+        response = request(endpoint, json={"path": "example.md", "content": original})
         assert response.status_code == 200
         assert response.json()["chunks_indexed"] > 0
     assert_metadata(path, original)

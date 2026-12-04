@@ -165,8 +165,8 @@ def test_dimension_mismatch_during_search_raises_explicit_error(monkeypatch):
             store.search("hello world")
         assert "Vector dimension mismatch" in str(exc_info.value)
 
-        # Also test API endpoint returns 400 Bad Request
-        res = client.post("/admin/api/search/test", json={"query": "hello world"})
+        # Also test API endpoint returns 400 Bad Request for non-code doc search
+        res = client.post("/admin/api/search/test", json={"query": "hello world", "type": "doc"})
         assert res.status_code == 400
         data = res.json()
         assert "Vector dimension mismatch" in data["error"]
