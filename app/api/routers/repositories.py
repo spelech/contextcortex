@@ -8,6 +8,7 @@ import asyncio
 from typing import Optional
 from fastapi import APIRouter, Request, Depends
 from fastapi.responses import JSONResponse, StreamingResponse
+from sqlalchemy.exc import IntegrityError as SAIntegrityError
 from app.services.auth import Role
 from app.api.routers.auth import require_role
 
@@ -89,7 +90,7 @@ async def api_add_repo(repo: RepoConfig):
         ).start()
 
         return {"status": "success", "id": repo_id}
-    except sqlite3.IntegrityError:
+    except (sqlite3.IntegrityError, SAIntegrityError):
         return JSONResponse(status_code=400, content={"error": f"Repository with name '{repo.name}' already exists"})
     except Exception as e:
         logger.error(f"Error adding repo: {e}")
@@ -344,7 +345,7 @@ async def api_add_path(config: LocalPathConfig):
 
         threading.Thread(target=idx_service.run_full_indexing).start()
         return {"status": "success", "id": path_id, "path": resolved}
-    except sqlite3.IntegrityError:
+    except (sqlite3.IntegrityError, SAIntegrityError):
         return JSONResponse(status_code=400, content={"error": "Path already indexed"})
     except Exception as e:
         logger.error(f"Error adding path: {e}")

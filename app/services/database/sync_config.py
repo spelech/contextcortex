@@ -1,6 +1,9 @@
 import logging
+import re
+import sqlite3
 from typing import Optional, List, Dict, Any
 from app.services.database.connection import get_db_connection, get_metadata, set_metadata
+from app.services.database.engine import is_postgres
 
 logger = logging.getLogger("contextcortex.db")
 
@@ -33,20 +36,45 @@ def list_auto_sync_repos() -> List[Dict[str, Any]]:
         return [dict(r) for r in rows]
 
 
+def _is_postgres_conn(conn: Any) -> bool:
+    if isinstance(conn, sqlite3.Connection):
+        return False
+    engine = getattr(conn, "_engine", None) or getattr(conn, "engine", None)
+    dialect_name = getattr(getattr(engine, "dialect", None), "name", None)
+    if isinstance(dialect_name, str):
+        return dialect_name == "postgresql"
+    conn_dialect_name = getattr(getattr(conn, "dialect", None), "name", None)
+    if isinstance(conn_dialect_name, str):
+        return conn_dialect_name == "postgresql"
+    if "Postgres" in type(conn).__name__:
+        return True
+    return is_postgres()
+
+
 def table_has_column(conn: Any, table: str, column: str) -> bool:
     """Checks whether `column` exists on `table` (works on SQLite and PostgreSQL)."""
+    if not re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*", table):
+        raise ValueError(f"Invalid table name: {table}")
+
+    if _is_postgres_conn(conn):
+        try:
+            row = conn.execute(
+                "SELECT column_name FROM information_schema.columns "
+                "WHERE table_schema = ANY(current_schemas(false)) "
+                "AND table_name = ? AND column_name = ?",
+                (table, column),
+            ).fetchone()
+            return row is not None
+        except Exception:
+            try:
+                conn.rollback()
+            except Exception:
+                pass
+            return False
+
     try:
         cols = [r["name"] for r in conn.execute(f"PRAGMA table_info({table})").fetchall()]
-        if cols:
-            return column in cols
-    except Exception:
-        pass
-    try:
-        row = conn.execute(
-            "SELECT column_name FROM information_schema.columns WHERE table_name = ? AND column_name = ?",
-            (table, column),
-        ).fetchone()
-        return row is not None
+        return column in cols
     except Exception:
         return False
 
