@@ -2,7 +2,7 @@
 
 > **Note:** This document is automatically generated and verified against the live test suite by `scripts/generate_requirements.py` and `tests/backend/test_requirements_sync.py`.
 
-**Test Verification Baseline:** **1450 Automated Tests** (1086 Pytest Backend + 314 Vitest Frontend + 50 Playwright E2E).
+**Test Verification Baseline:** **1452 Automated Tests** (1088 Pytest Backend + 314 Vitest Frontend + 50 Playwright E2E).
 
 ---
 
@@ -1515,6 +1515,12 @@ commit and re-sync, verifying zero duplicate symbols/routes/relationships and in
 - `test_portable_postgres_start_and_stop_lifecycle` - _Verifies that start() launches pg_ctl, provisions database + vector extension, sets env vars, and stop() halts the cluster._
 - `test_pg_ctl_start_does_not_capture_output_pipes` - _Verifies that pg_ctl start writes to a file instead of a pipe (an inherited pipe blocks start() forever on Windows)._
 - `test_bootstrap_skips_when_database_url_already_set` - _Verifies that bootstrap_portable_postgres_if_needed respects an existing DATABASE_URL._
+
+#### `tests/test_postgres_repo_add_248.py` (2 tests)
+- `test_248_simulated_postgres_add_repo_and_path_without_pragma_abort` - _Reproduces issue #248 on a simulated PostgreSQL connection where PRAGMA aborts
+the transaction, verifying POST /admin/api/repos, POST /admin/api/paths, and
+PATCH language-overrides succeed with and without language_overrides._
+- `test_248_native_postgres_add_repo_and_path` - _Integration test against real PostgreSQL when TEST_POSTGRES_URL is set._
 
 #### `tests/test_postgres_unified_connection.py` (5 tests)
 - `test_dict_row_compatibility` - _Verify DictRow supports dict lookup, index lookup, attribute access, and dict conversion._
