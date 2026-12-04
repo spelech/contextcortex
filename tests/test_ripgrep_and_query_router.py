@@ -217,7 +217,19 @@ def test_parallel_early_return_beats_slow_embeddings_for_keyword_series(tmp_path
         start_line=1,
         end_line=4,
     )
-    assert store.upsert_documents([doc]) is True
+    doc_note = VectorDocument(
+        id="doc-order-1",
+        text="# Checkout Architecture\n\nHandle transient checkout failures by retrying gateway charges cleanly.",
+        dense_vector=[1.0, 0.0, 0.0, 0.0],
+        repo="orders",
+        doc_type="doc",
+        path="docs/checkout.md",
+        rel_path="docs/checkout.md",
+        heading="Checkout Architecture",
+        start_line=1,
+        end_line=3,
+    )
+    assert store.upsert_documents([doc, doc_note]) is True
 
     with patch("app.services.search.get_vector_store", return_value=store), \
          patch("app.services.vector_store.pgvector_store.get_dense_embedding", side_effect=slow_embed), \
@@ -232,23 +244,27 @@ def test_parallel_early_return_beats_slow_embeddings_for_keyword_series(tmp_path
         assert len(exact_hits) >= 1
         assert exact_hits[0].payload.get("symbol") == "OrderProcessor.retry_payment"
 
-        # 2. Agent keyword-series query -> parallel Track B started, Track A gates early return before slow embed finishes
+        # 2. Agent keyword-series query -> Track A gates early return cleanly
         embed_calls.clear()
         t1 = time.monotonic()
         kw_hits = execute_hybrid_search("order processor retry payment", doc_type="code", repo="orders")
         dt_kw = time.monotonic() - t1
-        assert dt_kw < 0.35, f"Expected early return before 0.55s embedding sleep, took {dt_kw:.3f}s"
+        assert dt_kw < 0.35, f"Expected fast lexical return, took {dt_kw:.3f}s"
+        assert len(embed_calls) == 0
         assert len(kw_hits) >= 1
         assert kw_hits[0].payload.get("rel_path") == "services/order_processor.py"
         assert "_lexical_meta" not in kw_hits[0].payload
 
-        # Let background thread finish cleanly before semantic test
-        time.sleep(0.6)
+        # 3. Conceptual prose query on code -> 0 embedding calls (code uses lexical/FTS)
+        embed_calls.clear()
+        code_prose_hits = execute_hybrid_search("how do we handle transient checkout failures?", doc_type="code", repo="orders")
+        assert len(embed_calls) == 0
+        assert len(code_prose_hits) >= 1
 
-        # 3. Conceptual prose query -> awaits Track B semantic vector match
+        # 4. Conceptual prose query on non-code docs -> awaits Track B semantic vector match
         embed_calls.clear()
         t2 = time.monotonic()
-        sem_hits = execute_hybrid_search("how do we handle transient checkout failures?", doc_type="code", repo="orders")
+        sem_hits = execute_hybrid_search("how do we handle transient checkout failures?", doc_type="doc", repo="orders")
         dt_sem = time.monotonic() - t2
         assert dt_sem >= 0.45
         assert len(embed_calls) >= 1

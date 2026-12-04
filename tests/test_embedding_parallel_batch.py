@@ -169,6 +169,10 @@ def test_cross_file_batch_embedding_in_git_and_local_syncer(tmp_path, monkeypatc
             f"def func_{i}_a():\n    return {i}\n\ndef func_{i}_b():\n    return {i * 2}\n",
             encoding="utf-8",
         )
+        (repo_dir / f"doc_{i}.md").write_text(
+            f"# Doc {i}\n\nArchitecture guide for component {i}.\n",
+            encoding="utf-8",
+        )
 
     with get_db_connection() as conn:
         conn.execute(
@@ -199,11 +203,15 @@ def test_cross_file_batch_embedding_in_git_and_local_syncer(tmp_path, monkeypatc
         ok = sync_single_git_repo(1)
         assert ok is True
 
-    # All 10 files fit in a single BATCH_SIZE=50 batch -> 1 single call to get_hybrid_embeddings_batch!
+    # All 10 markdown files fit in a single BATCH_SIZE=50 batch -> 1 single call; 0 code chunks embedded!
     assert len(embed_batch_Inputs) == 1
-    assert len(embed_batch_Inputs[0]) >= 10
-    assert len(upserted_docs) >= 10
-    assert all(doc.dense_vector == [0.1] * 384 for doc in upserted_docs)
+    assert len(embed_batch_Inputs[0]) == 10
+    code_upserts = [d for d in upserted_docs if d.doc_type == "code"]
+    doc_upserts = [d for d in upserted_docs if d.doc_type != "code"]
+    assert len(code_upserts) >= 10
+    assert len(doc_upserts) == 10
+    assert all(doc.dense_vector is None for doc in code_upserts)
+    assert all(doc.dense_vector == [0.1] * 384 for doc in doc_upserts)
     assert all("_embed_text" not in doc.metadata for doc in upserted_docs)
 
     # Also verify local_syncer cross-file batching

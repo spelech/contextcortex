@@ -58,6 +58,16 @@ def _store_search(store, **kwargs) -> List[VectorSearchResult]:
     return _with_relative_paths(store.search(**kwargs))
 
 
+def _safe_store_search(store, label: str, **kwargs) -> List[VectorSearchResult]:
+    try:
+        return _store_search(store, **kwargs)
+    except ValueError:
+        raise
+    except Exception as exc:
+        logger.error(f"Error executing {label} vector search: {exc}")
+        return []
+
+
 def _enrich_code_ast_metadata(results: List[VectorSearchResult]) -> None:
     """Enriches code hits with AST symbol details (signature, clean kind, ast_symbol_id)."""
     if not results:
@@ -139,6 +149,10 @@ def normalize_search_mode(search_mode: Optional[str]) -> str:
     return SEARCH_MODE_ALIASES.get(mode, mode)
 
 
+def _is_code_scope(doc_type: Optional[str], language: Optional[str]) -> bool:
+    return doc_type == "code" or (doc_type is None and bool(language))
+
+
 def _execute_single_scope_search(
     store,
     clean_query: str,
@@ -152,9 +166,13 @@ def _execute_single_scope_search(
     limit: int,
     dense_weight: Optional[float],
 ) -> List[VectorSearchResult]:
-    # Explicit pure semantic search bypasses lexical shortcutting
+    if _is_code_scope(doc_type, language):
+        mode = "lexical"
+        dense_weight = 0.0
+
+    # Explicit pure semantic search bypasses lexical shortcutting (non-code docs/summaries)
     if mode == "semantic":
-        sem_fetch = max(limit * 4, 25) if doc_type in (None, "code") else max(limit * 2, limit)
+        sem_fetch = max(limit * 2, limit)
         results = _store_search(
             store,
             query_text=clean_query,
@@ -174,158 +192,80 @@ def _execute_single_scope_search(
 
     plan = classify_query_intent(clean_query)
     candidate_limit = hybrid_candidate_limit(limit)
+    has_store_lexical = "lexical" in supported
+    store_mode = getattr(store, "mode", None)
+    is_embedded = store_mode in ("memory", "embedded")
     store_ranked = (
         mode == "hybrid"
         and (dense_weight is None or 0.0 < float(dense_weight) < 1.0)
         and store.__class__.__name__ in ("PgVectorStore", "QdrantVectorStore")
     )
-
-    # Explicit lexical mode combines Track A (AST + rg) with store lexical FTS/BM25 (zero dense embeddings)
-    if mode == "lexical":
-        track_a = run_fast_lexical_track(
-            plan=plan,
-            store=store,
-            doc_type=doc_type,
-            repo=repo,
-            language=language,
-            category=category,
-            tag=tag,
-            limit=candidate_limit,
-            allow_store_chunk_hydration=True,
-        )
-        store_lex = _store_search(
-            store,
-            query_text=clean_query,
-            doc_type=doc_type,
-            repo=repo,
-            language=language,
-            category=category,
-            tag=tag,
-            limit=candidate_limit,
-            dense_weight=0.0,
-            search_mode="lexical",
-        )
-        fused = fuse_search_results(
-            track_a,
-            store_lex,
-            limit=limit,
-            intent="lexical_keywords",
-            query_text=clean_query,
-            doc_type=doc_type,
-            language=language,
-            dense_weight=0.0,
-        )
-        _enrich_code_ast_metadata(fused)
-        return fused
+    track_b_mode = "lexical" if mode == "lexical" else mode
+    track_b_weight = 0.0 if mode == "lexical" else dense_weight
+    can_query_store = (mode != "lexical") or has_store_lexical
 
     # Exact-identifier / quoted / code-syntax queries: run Track A first with 0 dense embeddings on hit
-    if plan.intent == "lexical_exact" and dense_weight is None:
+    if plan.intent == "lexical_exact" and (dense_weight is None or mode == "lexical"):
         track_a = run_fast_lexical_track(
-            plan=plan,
-            store=store,
-            doc_type=doc_type,
-            repo=repo,
-            language=language,
-            category=category,
-            tag=tag,
-            limit=candidate_limit,
-            allow_store_chunk_hydration=True,
+            plan=plan, store=store, doc_type=doc_type, repo=repo, language=language,
+            category=category, tag=tag, limit=candidate_limit, allow_store_chunk_hydration=True,
         )
-        if not track_a and "lexical" in supported:
-            track_a = _store_search(
-                store,
-                query_text=clean_query,
-                doc_type=doc_type,
-                repo=repo,
-                language=language,
-                category=category,
-                tag=tag,
-                limit=candidate_limit,
-                dense_weight=0.0,
-                search_mode="lexical",
+        if not track_a and has_store_lexical:
+            track_a = _safe_store_search(
+                store, "Track A lexical fallback",
+                query_text=clean_query, doc_type=doc_type, repo=repo, language=language,
+                category=category, tag=tag, limit=candidate_limit, dense_weight=0.0, search_mode="lexical",
             )
+            if mode == "lexical":
+                can_query_store = False
         has_exact_top = bool(track_a and float(track_a[0].score or 0.0) >= 0.85)
         if (len(track_a) >= limit or has_exact_top) and should_early_return_lexical(plan, track_a, doc_type=doc_type, language=language):
             early = strip_internal_metadata(cap_results_per_file(track_a, limit=limit, max_per_file=2))
             _enrich_code_ast_metadata(early)
             return early
 
-        track_b = _store_search(
-            store,
-            query_text=clean_query,
-            doc_type=doc_type,
-            repo=repo,
-            language=language,
-            category=category,
-            tag=tag,
-            limit=candidate_limit,
-            dense_weight=dense_weight,
-            search_mode=mode,
+        track_b = (
+            _safe_store_search(
+                store, f"Track B {track_b_mode}",
+                query_text=clean_query, doc_type=doc_type, repo=repo, language=language,
+                category=category, tag=tag, limit=candidate_limit, dense_weight=track_b_weight, search_mode=track_b_mode,
+            )
+            if can_query_store
+            else []
         )
         fused = fuse_search_results(
-            track_a,
-            track_b,
-            limit=limit,
-            intent=plan.intent,
-            query_text=clean_query,
-            doc_type=doc_type,
-            language=language,
-            dense_weight=dense_weight,
-            track_b_ranked=store_ranked,
+            track_a, track_b, limit=limit, intent=plan.intent, query_text=clean_query,
+            doc_type=doc_type, language=language, dense_weight=track_b_weight, track_b_ranked=store_ranked,
         )
         _enrich_code_ast_metadata(fused)
         return fused
 
-    # Parallel execution at t=0: launch Track B in background while Track A runs locally
-    ctx = contextvars.copy_context()
-    track_b_future = _TRACK_B_EXECUTOR.submit(
-        ctx.run,
-        _store_search,
-        store,
-        query_text=clean_query,
-        doc_type=doc_type,
-        repo=repo,
-        language=language,
-        category=category,
-        tag=tag,
-        limit=candidate_limit,
-        dense_weight=dense_weight,
-        search_mode=mode,
-    )
+    # Parallel execution at t=0 for thread-safe stores; sequential for embedded/in-memory stores
+    track_b_future = None
+    if can_query_store and not is_embedded:
+        ctx = contextvars.copy_context()
+        track_b_future = _TRACK_B_EXECUTOR.submit(
+            ctx.run, _store_search, store,
+            query_text=clean_query, doc_type=doc_type, repo=repo, language=language,
+            category=category, tag=tag, limit=candidate_limit, dense_weight=track_b_weight, search_mode=track_b_mode,
+        )
 
-    # Avoid concurrent access to local file/memory QdrantClient while Track B uses it
-    store_mode = getattr(store, "mode", None)
-    allow_hydration = store_mode not in ("memory", "embedded")
     track_a = run_fast_lexical_track(
-        plan=plan,
-        store=store,
-        doc_type=doc_type,
-        repo=repo,
-        language=language,
-        category=category,
-        tag=tag,
-        limit=candidate_limit,
-        allow_store_chunk_hydration=allow_hydration,
+        plan=plan, store=store, doc_type=doc_type, repo=repo, language=language,
+        category=category, tag=tag, limit=candidate_limit, allow_store_chunk_hydration=(not is_embedded or track_b_future is None),
     )
 
     if (
-        dense_weight is None
+        (dense_weight is None or mode == "lexical")
         and plan.intent == "lexical_keywords"
         and should_early_return_lexical(plan, track_a, doc_type=doc_type, language=language)
     ):
-        if track_b_future.done():
+        if track_b_future is not None and track_b_future.done():
             try:
                 track_b_done = track_b_future.result()
                 fused = fuse_search_results(
-                    track_a,
-                    track_b_done,
-                    limit=limit,
-                    intent=plan.intent,
-                    query_text=clean_query,
-                    doc_type=doc_type,
-                    language=language,
-                    dense_weight=dense_weight,
-                    track_b_ranked=store_ranked,
+                    track_a, track_b_done, limit=limit, intent=plan.intent, query_text=clean_query,
+                    doc_type=doc_type, language=language, dense_weight=track_b_weight, track_b_ranked=store_ranked,
                 )
                 _enrich_code_ast_metadata(fused)
                 return fused
@@ -337,37 +277,32 @@ def _execute_single_scope_search(
         _enrich_code_ast_metadata(early)
         return early
 
-    try:
-        track_b_results = track_b_future.result()
-    except ValueError:
-        raise
-    except Exception as exc:
-        logger.error(f"Error executing Track B vector search: {exc}")
-        if track_a:
-            fallback = fuse_search_results(
-                track_a,
-                [],
-                limit=limit,
-                intent=plan.intent,
-                query_text=clean_query,
-                doc_type=doc_type,
-                language=language,
-                dense_weight=dense_weight,
-            )
-            _enrich_code_ast_metadata(fallback)
-            return fallback
-        return []
+    track_b_results: List[VectorSearchResult] = []
+    if track_b_future is not None:
+        try:
+            track_b_results = track_b_future.result()
+        except ValueError:
+            raise
+        except Exception as exc:
+            logger.error(f"Error executing Track B vector search: {exc}")
+            if track_a:
+                fallback = fuse_search_results(
+                    track_a, [], limit=limit, intent=plan.intent, query_text=clean_query,
+                    doc_type=doc_type, language=language, dense_weight=track_b_weight,
+                )
+                _enrich_code_ast_metadata(fallback)
+                return fallback
+            return []
+    elif can_query_store:
+        track_b_results = _safe_store_search(
+            store, f"Track B {track_b_mode}",
+            query_text=clean_query, doc_type=doc_type, repo=repo, language=language,
+            category=category, tag=tag, limit=candidate_limit, dense_weight=track_b_weight, search_mode=track_b_mode,
+        )
 
     fused = fuse_search_results(
-        track_a,
-        track_b_results,
-        limit=limit,
-        intent=plan.intent,
-        query_text=clean_query,
-        doc_type=doc_type,
-        language=language,
-        dense_weight=dense_weight,
-        track_b_ranked=store_ranked,
+        track_a, track_b_results, limit=limit, intent=plan.intent, query_text=clean_query,
+        doc_type=doc_type, language=language, dense_weight=track_b_weight, track_b_ranked=store_ranked,
     )
     _enrich_code_ast_metadata(fused)
     return fused
@@ -401,17 +336,18 @@ def execute_hybrid_search(
             supported = ["hybrid", "semantic", "lexical"]
 
         mode = normalize_search_mode(search_mode)
-        if mode not in supported:
-            if mode == "hybrid" and "semantic" in supported:
+        is_code = _is_code_scope(doc_type, language)
+        if mode not in ("hybrid", "semantic", "lexical") or (not is_code and mode not in supported):
+            if not is_code and mode == "hybrid" and "semantic" in supported:
                 mode = "semantic"
             else:
                 raise ValueError(
                     f"Search mode '{search_mode}' is not supported by the active vector store backend ({store.__class__.__name__}). Supported modes: {supported} (aliases: 'keyword', 'bm25')"
                 )
 
-        # For scope='all' (doc_type=None) without a scope-narrowing filter, search code and docs separately
-        # and fuse by RRF so doc/summary pools and score normalization never displace top code hits (#231).
-        if doc_type is None and not language and not category and not tag:
+        # For scope='all' (doc_type=None) without a language filter, search code (lexical) and docs (hybrid/semantic)
+        # separately and fuse by RRF so doc/summary pools and score normalization never displace top code hits (#231).
+        if doc_type is None and not language:
             store_mode = getattr(store, "mode", None)
             if store_mode in ("memory", "embedded"):
                 code_hits = _execute_single_scope_search(

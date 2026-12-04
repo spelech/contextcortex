@@ -82,13 +82,13 @@ def test_http_400_oversized_input_splits_batch_skips_bad_chunk_and_continues_syn
     repo_dir.mkdir()
     for i in range(6):
         if i == 3:
-            (repo_dir / f"file_{i}.py").write_text(
-                "def bad_func():\n    return 'POISON_CHUNK_OVER_8192_TOKENS'\n",
+            (repo_dir / f"file_{i}.md").write_text(
+                "# Oversized Doc\n\nPOISON_CHUNK_OVER_8192_TOKENS\n",
                 encoding="utf-8",
             )
         else:
-            (repo_dir / f"file_{i}.py").write_text(
-                f"def good_func_{i}():\n    return {i}\n",
+            (repo_dir / f"file_{i}.md").write_text(
+                f"# Good Doc {i}\n\nNormal documentation paragraph {i}.\n",
                 encoding="utf-8",
             )
 
@@ -106,7 +106,7 @@ def test_http_400_oversized_input_splits_batch_skips_bad_chunk_and_continues_syn
 
     def fake_create(input, model):
         for idx, text in enumerate(input):
-            if "POISON_CHUNK_OVER_8192_TOKENS" in text or "file_3.py" in text:
+            if "Good Doc" not in text:
                 raise FakeBadRequestError(idx)
         return _make_fake_embedding_response(input)
 
@@ -132,8 +132,8 @@ def test_http_400_oversized_input_splits_batch_skips_bad_chunk_and_continues_syn
     assert ok is True
     assert len(upserted_docs) == 5
     assert all(doc.dense_vector is not None for doc in upserted_docs)
-    assert all(doc.rel_path != "file_3.py" for doc in upserted_docs)
-    assert any("file_3.py" in rec.message for rec in caplog.records)
+    assert all(doc.rel_path != "file_3.md" for doc in upserted_docs)
+    assert any("file_3.md" in rec.message for rec in caplog.records)
 
 
 def test_pipeline_producer_stops_when_persist_stage_raises(tmp_path, monkeypatch, caplog):

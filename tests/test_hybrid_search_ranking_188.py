@@ -399,8 +399,8 @@ def _diag_hit(rel_path: str, score: float, *, doc_type: str = "code", language: 
     return hit
 
 
-def test_diagnose_issue_plain_language_uses_higher_dense_weight_expanded_pool_and_filters_noise(diag_db):
-    """Plain-language bug reports (even with part numbers/UI labels) must boost dense_weight, expand limit, and drop CSS/fixtures/summaries."""
+def test_diagnose_issue_plain_language_uses_lexical_expanded_pool_and_filters_noise(diag_db):
+    """Plain-language bug reports (even with part numbers/UI labels) must use lexical mode, expand limit, and drop CSS/fixtures/summaries."""
     issue = (
         "Users report that part number 1234-ABCD and MegaWidget Pro still appear when the "
         "'In Stock Only' filter toggle is checked on the storefront catalog page."
@@ -419,7 +419,8 @@ def test_diagnose_issue_plain_language_uses_higher_dense_weight_expanded_pool_an
     for call in mock_search.call_args_list:
         kwargs = call.kwargs
         assert kwargs["limit"] >= 25
-        assert kwargs.get("dense_weight") is not None and kwargs["dense_weight"] >= 0.75
+        assert kwargs.get("search_mode") == "lexical"
+        assert kwargs.get("dense_weight") in (None, 0.0)
         assert "1234-ABCD" not in kwargs["query_text"]
 
     cands = result["semantic_candidates"]

@@ -6,7 +6,14 @@ from typing import Any, Dict, List, Optional, Tuple, Union
 from qdrant_client import QdrantClient
 from qdrant_client.http import models as qmodels
 
-from app.services.embeddings import get_dense_dim, get_dense_embedding, get_sparse_embedding
+from app.services.embeddings import (
+    get_dense_dim,
+    get_dense_embedding,
+    get_sparse_embedding,
+    get_sparse_embeddings_batch,
+)
+
+_DEFAULT_GET_SPARSE_EMBEDDING = get_sparse_embedding
 from app.services.vector_store.base import VectorDocument, VectorSearchResult, VectorStore
 from app.services.vector_store.qdrant_queries import (
     build_qdrant_filter,
@@ -202,6 +209,7 @@ class QdrantVectorStore(VectorStore):
                 expected_dim = None
 
             points = []
+            missing_sparse: List[Tuple[int, str]] = []
             for doc in documents:
                 if isinstance(doc, dict):
                     doc_id = str(doc.get("id", uuid.uuid4()))
@@ -236,7 +244,7 @@ class QdrantVectorStore(VectorStore):
                 except (ValueError, AttributeError):
                     point_id = str(uuid.uuid5(uuid.NAMESPACE_DNS, doc_id))
 
-                if dense_vec is None and text:
+                if dense_vec is None and text and payload.get("doc_type") != "code":
                     dense_vec = get_dense_embedding(text)
 
                 if dense_vec is not None and expected_dim is not None and len(dense_vec) != expected_dim:
@@ -256,11 +264,19 @@ class QdrantVectorStore(VectorStore):
                 elif sparse_indices is not None and sparse_values is not None:
                     vectors["sparse"] = qmodels.SparseVector(indices=sparse_indices, values=sparse_values)
                 elif text:
-                    s_vec = get_sparse_embedding(text)
-                    if s_vec is not None:
-                        vectors["sparse"] = s_vec
+                    missing_sparse.append((len(points), text))
 
                 points.append(qmodels.PointStruct(id=point_id, vector=vectors, payload=payload))
+
+            if missing_sparse:
+                sparse_texts = [t for _, t in missing_sparse]
+                if get_sparse_embedding is not _DEFAULT_GET_SPARSE_EMBEDDING:
+                    s_vecs = [get_sparse_embedding(t) for t in sparse_texts]
+                else:
+                    s_vecs = get_sparse_embeddings_batch(sparse_texts)
+                for (pt_idx, _), s_vec in zip(missing_sparse, s_vecs):
+                    if s_vec is not None:
+                        points[pt_idx].vector["sparse"] = s_vec
 
             effective_batch_size = max(1, batch_size)
             for i in range(0, len(points), effective_batch_size):

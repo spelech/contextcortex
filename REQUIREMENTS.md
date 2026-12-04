@@ -2,7 +2,7 @@
 
 > **Note:** This document is automatically generated and verified against the live test suite by `scripts/generate_requirements.py` and `tests/backend/test_requirements_sync.py`.
 
-**Test Verification Baseline:** **1445 Automated Tests** (1081 Pytest Backend + 314 Vitest Frontend + 50 Playwright E2E).
+**Test Verification Baseline:** **1450 Automated Tests** (1086 Pytest Backend + 314 Vitest Frontend + 50 Playwright E2E).
 
 ---
 
@@ -1277,7 +1277,7 @@ code results are enriched with signature/kind/ast_symbol_id from SQLite._
 - `test_execute_hybrid_search_uses_expanded_candidate_pool_before_fusion` - _execute_hybrid_search must fetch a >=5x candidate pool from Track A and Track B before fusing down to limit._
 - `test_explicit_css_query_does_not_demote_css_files` - _Demotion of CSS/fixture assets must back off when the query explicitly asks for CSS or fixtures._
 - `test_early_return_skipped_for_low_signal_track_a_hits` - _should_early_return_lexical must not short-circuit Track B when the top Track A hit is a fixture or CSS file._
-- `test_diagnose_issue_plain_language_uses_higher_dense_weight_expanded_pool_and_filters_noise` - _Plain-language bug reports (even with part numbers/UI labels) must boost dense_weight, expand limit, and drop CSS/fixtures/summaries._
+- `test_diagnose_issue_plain_language_uses_lexical_expanded_pool_and_filters_noise` - _Plain-language bug reports (even with part numbers/UI labels) must use lexical mode, expand limit, and drop CSS/fixtures/summaries._
 - `test_diagnose_issue_with_matched_code_symbol_keeps_balanced_hybrid_weight` - _When concrete indexed symbols or exceptions are present, diagnose_issue keeps default balanced hybrid weight._
 - `test_keep_semantic_hit_drops_css_fixtures_minified_and_summaries_but_keeps_extensionless`
 
@@ -1429,6 +1429,12 @@ commit and re-sync, verifying zero duplicate symbols/routes/relationships and in
 - `test_native_postgres_readiness_accepts_initialized_schema`
 - `test_native_postgres_missing_schema_is_sanitized`
 
+#### `tests/test_non_code_only_embeddings.py` (4 tests)
+- `test_pipeline_and_stores_skip_dense_embeddings_for_code`
+- `test_qdrant_sparse_only_code_and_zero_query_embeddings_for_code_and_diagnose`
+- `test_pgvector_dense_query_filters_null_embeddings`
+- `test_review_edge_cases_doc_lexical_exact_hybrid_chroma_and_sqlite_fallback`
+
 #### `tests/test_pdf_cache_backends.py` (2 tests)
 - `test_pdf_upload_replacement_persists_cache_and_index`
 - `test_pdf_read_populates_and_refreshes_existing_cache`
@@ -1520,11 +1526,12 @@ file summaries, AST symbols/routes/relationships, ADRs, search and deletion)
 over the PostgresConnectionAdapter using an initialized test engine._
 - `test_ensure_columns_postgres` - _Verify ensure_git_repositories_columns and ensure_file_summaries_columns run without error when on PostgreSQL._
 
-#### `tests/test_processor_caching.py` (6 tests)
+#### `tests/test_processor_caching.py` (7 tests)
 - `test_compute_text_hash`
 - `test_process_file_content_populates_embedding_cache`
 - `test_process_file_content_uses_cached_embeddings`
 - `test_process_file_content_partial_cache_miss`
+- `test_process_file_content_skips_embeddings_for_code`
 - `test_process_file_content_doc_caching`
 - `test_process_file_content_file_size_guard`
 

@@ -23,13 +23,13 @@ def test_compute_text_hash():
     assert compute_text_hash("こんにちは") == hashlib.sha256("こんにちは".encode("utf-8")).hexdigest()
 
 def test_process_file_content_populates_embedding_cache():
-    code = "def hello():\n    return 'world'\n"
+    md = "# Hello\n\nThis is a non-code documentation chunk.\n"
     points, symbols, summary, rels, routes, calls = process_file_content(
-        filepath="test_repo://hello.py",
-        rel_path="hello.py",
-        content=code,
+        filepath="test_repo://docs/hello.md",
+        rel_path="docs/hello.md",
+        content=md,
         repo="test_repo",
-        doc_type="code"
+        doc_type="doc"
     )
     assert len(points) > 0
     assert points[0].dense_vector is not None
@@ -40,9 +40,9 @@ def test_process_file_content_populates_embedding_cache():
     assert cached[chunk_hash]["dense"] == points[0].dense_vector
 
 def test_process_file_content_uses_cached_embeddings():
-    code = "def cached_func():\n    return 'already_cached'\n"
+    md = "# Cached\n\nAlready cached documentation paragraph."
     # Pre-compute chunk text and pre-seed cache
-    chunk_text = code.strip()
+    chunk_text = md.strip()
     chunk_hash = compute_text_hash(chunk_text)
     dummy_dense = [0.123] * 384
     dummy_sparse_indices = [1, 5, 10]
@@ -58,11 +58,11 @@ def test_process_file_content_uses_cached_embeddings():
 
     with patch("app.services.indexing.processor.get_hybrid_embeddings_batch") as mock_embed:
         points, symbols, summary, rels, routes, calls = process_file_content(
-            filepath="test_repo://cached.py",
-            rel_path="cached.py",
-            content=code,
+            filepath="test_repo://docs/cached.md",
+            rel_path="docs/cached.md",
+            content=md,
             repo="test_repo",
-            doc_type="code"
+            doc_type="doc"
         )
         # Embedding function should NOT be called on full cache hit
         mock_embed.assert_not_called()
@@ -73,9 +73,9 @@ def test_process_file_content_uses_cached_embeddings():
     assert points[0].sparse_values == dummy_sparse_values
 
 def test_process_file_content_partial_cache_miss():
-    chunk1 = "def first_func():\n    return 1"
-    chunk2 = "def second_func():\n    return 2"
-    code = f"{chunk1}\n\n{chunk2}\n"
+    chunk1 = "# First Section\n\nFirst documentation section."
+    chunk2 = "# Second Section\n\nSecond documentation section."
+    md = f"{chunk1}\n\n{chunk2}\n"
 
     # Pre-cache only chunk1
     hash1 = compute_text_hash(chunk1)
@@ -89,11 +89,11 @@ def test_process_file_content_partial_cache_miss():
     }])
 
     points, symbols, summary, rels, routes, calls = process_file_content(
-        filepath="test_repo://multi.py",
-        rel_path="multi.py",
-        content=code,
+        filepath="test_repo://docs/multi.md",
+        rel_path="docs/multi.md",
+        content=md,
         repo="test_repo",
-        doc_type="code"
+        doc_type="doc"
     )
 
     assert len(points) == 2
@@ -110,6 +110,22 @@ def test_process_file_content_partial_cache_miss():
     cached = get_cached_embeddings_batch([hash2], model_name=DENSE_MODEL_NAME)
     assert hash2 in cached
     assert cached[hash2]["dense"] == p2.dense_vector
+
+
+def test_process_file_content_skips_embeddings_for_code():
+    code = "def hello():\n    return 'world'\n"
+    with patch("app.services.indexing.processor.get_hybrid_embeddings_batch") as mock_embed:
+        points, symbols, summary, rels, routes, calls = process_file_content(
+            filepath="test_repo://hello.py",
+            rel_path="hello.py",
+            content=code,
+            repo="test_repo",
+            doc_type="code",
+        )
+        mock_embed.assert_not_called()
+    assert len(points) == 1
+    assert points[0].dense_vector is None
+    assert len(symbols) == 1
 
 def test_process_file_content_doc_caching():
     md = "# System Architecture\n\nThis system uses SQLite and Qdrant."

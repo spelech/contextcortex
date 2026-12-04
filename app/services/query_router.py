@@ -368,15 +368,10 @@ def fuse_scope_results_rrf(
     if not code_hits:
         return list(doc_hits[:limit])
 
-    code_dense_empty = any(
-        isinstance(getattr(h, "payload", None), dict) and h.payload.get("_dense_leg_empty")
-        for h in code_hits
-    )
     doc_dense_empty = any(
         isinstance(getattr(h, "payload", None), dict) and h.payload.get("_dense_leg_empty")
         for h in doc_hits
     )
-    both_dense_empty = code_dense_empty and doc_dense_empty
 
     merged: Dict[Tuple[str, str, int], Dict[str, Any]] = {}
     for hit_list in (code_hits, doc_hits):
@@ -415,6 +410,6 @@ def fuse_scope_results_rrf(
         fused.append(h)
 
     capped = cap_results_per_file(fused, limit=limit, max_per_file=2)
-    if both_dense_empty and capped:
+    if doc_dense_empty and capped:
         capped[0].payload["_dense_leg_empty"] = True
     return capped

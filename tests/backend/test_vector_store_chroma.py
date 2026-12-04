@@ -273,11 +273,11 @@ class TestChromaVectorStoreOperations:
     def test_search_metadata_filtering(self, memory_store):
         doc1 = VectorDocument(
             id="f-doc-1",
-            text="Python async programming with asyncio event loops.",
+            text="Python async programming guide with asyncio event loops.",
             repo="repo-python",
-            path="/src/async.py",
-            doc_type="code",
-            language="python",
+            path="/docs/async.md",
+            doc_type="doc",
+            language="markdown",
             category="backend",
             tags=["async", "concurrency"]
         )
@@ -285,9 +285,9 @@ class TestChromaVectorStoreOperations:
             id="f-doc-2",
             text="React functional components and hooks guide.",
             repo="repo-frontend",
-            path="/src/components.tsx",
-            doc_type="code",
-            language="typescript",
+            path="/docs/components.md",
+            doc_type="summary",
+            language="markdown",
             category="frontend",
             tags=["react", "ui"]
         )
@@ -301,13 +301,26 @@ class TestChromaVectorStoreOperations:
             category="backend",
             tags=["architecture"]
         )
-        memory_store.upsert_documents([doc1, doc2, doc3])
+        # Code chunks without dense vectors are stored without embedding and excluded from dense search
+        code_doc = VectorDocument(
+            id="f-code-skip",
+            text="def ignored_code(): pass",
+            repo="repo-python",
+            path="/src/ignored.py",
+            doc_type="code",
+            language="python",
+        )
+        with patch("app.services.vector_store.chroma_store.get_dense_embedding", side_effect=AssertionError("must not embed code")) if False else patch("app.services.vector_store.chroma_store.get_dense_embedding", wraps=__import__("app.services.embeddings", fromlist=["get_dense_embedding"]).get_dense_embedding) as spy_embed:
+            memory_store.upsert_documents([doc1, doc2, doc3, code_doc])
+            assert spy_embed.call_count == 3  # Only doc1, doc2, doc3 embedded; code_doc skipped!
+        assert len(memory_store.get_file_chunks("/src/ignored.py", repo="repo-python")) == 1
 
         # Filter by repo
         res_repo = memory_store.search("programming", repo="repo-python", limit=5)
         assert len(res_repo) > 0
         for r in res_repo:
             assert r.payload["repo"] == "repo-python"
+            assert r.id != "f-code-skip"
 
         # Filter by doc_type
         res_doc_type = memory_store.search("architecture", doc_type="doc", limit=5)
@@ -316,10 +329,10 @@ class TestChromaVectorStoreOperations:
             assert r.payload["doc_type"] == "doc"
 
         # Filter by language
-        res_lang = memory_store.search("components", language="typescript", limit=5)
+        res_lang = memory_store.search("components", language="markdown", limit=5)
         assert len(res_lang) > 0
         for r in res_lang:
-            assert r.payload["language"] == "typescript"
+            assert r.payload["language"] == "markdown"
 
         # Filter by category
         res_cat = memory_store.search("storage", category="backend", limit=5)
@@ -334,7 +347,7 @@ class TestChromaVectorStoreOperations:
             assert "react" in r.payload["tags"]
 
         # Combined multi-filter
-        res_multi = memory_store.search("async", repo="repo-python", doc_type="code", category="backend", limit=5)
+        res_multi = memory_store.search("async", repo="repo-python", doc_type="doc", category="backend", limit=5)
         assert len(res_multi) > 0
         assert res_multi[0].id == "f-doc-1"
 

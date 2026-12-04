@@ -165,28 +165,28 @@ def test_192_modified_file_keeps_old_chunks_and_symbols_until_batch_persists(iso
     assert len(store.docs) >= 1
     src.write_text("def new_price():\n    return 20\n", encoding="utf-8")
 
-    observed_during_embed = {}
+    observed_before_persist = {}
+    orig_persist = git_syncer.persist_sync_batch
 
-    def _inspect_during_embed(texts, *args, **kwargs):
-        # At embedding time (before persist), old vectors & symbols must still be present.
-        observed_during_embed["vector_count"] = len(store.docs)
-        with db_service.get_db_connection() as conn:
-            observed_during_embed["symbols"] = [
-                r["name"] for r in conn.execute("SELECT name FROM ast_symbols WHERE repo = 'shop-repo'").fetchall()
-            ]
-        return _fake_embeddings(texts)
+    def _inspect_before_persist(conn, *args, **kwargs):
+        # At batch persist entry (before deleting/replacing old vectors & symbols), old data must still be present.
+        observed_before_persist["vector_count"] = len(store.docs)
+        observed_before_persist["symbols"] = [
+            r["name"] for r in conn.execute("SELECT name FROM ast_symbols WHERE repo = 'shop-repo'").fetchall()
+        ]
+        return orig_persist(conn, *args, **kwargs)
 
     clone_v2 = SimpleNamespace(temp_dir=str(repo_dir), commit_sha="22222222", error=None)
     with patch("app.services.vector_store.get_vector_store", return_value=store), \
-         patch("app.services.indexing.processor.get_hybrid_embeddings_batch", side_effect=_inspect_during_embed), \
+         patch("app.services.indexing.git_syncer.persist_sync_batch", side_effect=_inspect_before_persist), \
          patch("app.services.git_manager.get_remote_head_sha", return_value="22222222"), \
          patch("app.services.git_manager.shallow_clone_repo", return_value=clone_v2), \
          patch("app.services.git_manager.extract_recent_commits", return_value=[]), \
          patch("app.services.git_manager.cleanup_repo_dir"):
         assert git_syncer.sync_single_git_repo(repo_id) is True
 
-    assert observed_during_embed["vector_count"] >= 1
-    assert "old_price" in observed_during_embed["symbols"]
+    assert observed_before_persist["vector_count"] >= 1
+    assert "old_price" in observed_before_persist["symbols"]
 
     # After persist, old symbol is replaced atomically with the new symbol (no duplicates).
     with db_service.get_db_connection() as conn:
@@ -278,7 +278,7 @@ def test_193_plain_language_diagnose_matches_semantic_search_results(isolated_db
 
         def search(self, **kwargs):
             captured.append(kwargs)
-            assert kwargs["search_mode"] in ("semantic", "hybrid")
+            assert kwargs["search_mode"] == "lexical"
             return list(top_semantic_hits)
 
     with patch("app.services.search.get_vector_store", return_value=_SemanticStore()), \

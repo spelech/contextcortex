@@ -10,7 +10,7 @@ import app.services.database as db_service
 import app.services.indexing.state as idx_state
 
 # Increase this value when a change to chunking or symbol extraction makes old chunks stale.
-INDEX_FORMAT_VERSION = 1
+INDEX_FORMAT_VERSION = 2
 
 _KEY_PREFIX = "index_format"
 

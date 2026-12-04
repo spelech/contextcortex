@@ -147,7 +147,7 @@ def execute_pgvector_dense_query(
         WITH relaxed_results AS MATERIALIZED (
             SELECT id, (embedding <=> CAST(:query_vec AS vector)) AS distance, payload
             FROM {table_name}
-            WHERE {where_clause}
+            WHERE {where_clause} AND embedding IS NOT NULL
             ORDER BY embedding <=> CAST(:query_vec AS vector)
             LIMIT :scan_limit
         )
@@ -162,7 +162,7 @@ def execute_pgvector_dense_query(
     direct_sql = text(f"""
     SELECT id, (1 - (embedding <=> CAST(:query_vec AS vector))) AS score, payload
     FROM {table_name}
-    WHERE {where_clause}
+    WHERE {where_clause} AND embedding IS NOT NULL
     ORDER BY embedding <=> CAST(:query_vec AS vector)
     LIMIT :target_limit;
     """)

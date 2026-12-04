@@ -21,17 +21,16 @@ def setup_pipeline_env(tmp_path, monkeypatch):
     monkeypatch.setattr("app.services.database.CACHE_DB_PATH", test_db)
     monkeypatch.setattr("app.services.database.connection.CACHE_DB_PATH", test_db)
 
-    chroma_storage = str(tmp_path / "chroma_pipeline_batch_data")
-    monkeypatch.setenv("CHROMA_STORAGE_PATH", chroma_storage)
-    monkeypatch.setenv("VECTOR_STORE_PROVIDER", "chroma")
-    monkeypatch.setenv("VECTOR_STORE_MODE", "persistent")
-    monkeypatch.setenv("VECTOR_STORE_STORAGE_PATH", chroma_storage)
+    qdrant_storage = str(tmp_path / "qdrant_pipeline_batch_data")
+    monkeypatch.setenv("VECTOR_STORE_PROVIDER", "qdrant")
+    monkeypatch.setenv("VECTOR_STORE_MODE", "embedded")
+    monkeypatch.setenv("VECTOR_STORE_STORAGE_PATH", qdrant_storage)
 
     init_db()
     set_vector_store_db_config(
-        provider="chroma",
-        mode="persistent",
-        storage_path=chroma_storage,
+        provider="qdrant",
+        mode="embedded",
+        storage_path=qdrant_storage,
         url="",
         collection="pipeline_batch_test_coll",
     )
@@ -39,7 +38,7 @@ def setup_pipeline_env(tmp_path, monkeypatch):
 
     yield {
         "db_path": test_db,
-        "chroma_path": chroma_storage,
+        "qdrant_path": qdrant_storage,
         "tmp_path": tmp_path,
     }
 
