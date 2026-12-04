@@ -144,8 +144,7 @@ _MD_SYNTAX_RE = re.compile(r"(?:^|\s)[#>*`-]+(?=\s)|[*_`~]+")
 _URL_RE = re.compile(r"https?://\S+")
 _TOKEN_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.\-/]*")
 PLAIN_LANGUAGE_MIN_SCORE = 0.20
-# In hybrid mode with dense_weight=0.80, Track B lexical-only hits max at 0.09 and Track A solo hits max at 0.17;
-# a 0.20 floor drops 100% of lexical/Track-A hits (#237). Keep 0.05 to filter near-zero noise while retaining real hits.
+# Retain low-scoring multi-hit lexical tails (>= 0.05) while filtering near-zero noise.
 PLAIN_LANGUAGE_HYBRID_MIN_SCORE = 0.05
 
 _REPORT_FILLER = frozenset({

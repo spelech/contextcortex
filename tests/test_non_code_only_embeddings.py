@@ -8,7 +8,7 @@ from app.services.diagnostics import diagnose_issue
 from app.services.indexing.channel_pipeline import ChannelIngestionPipeline, ParsedFileItem
 from app.services.indexing.processor import embed_points_across_files, process_file_content
 from app.services.search import execute_hybrid_search
-from app.services.vector_store import VectorDocument, VectorStoreManager, get_vector_store
+from app.services.vector_store import VectorDocument, VectorSearchResult, VectorStoreManager, get_vector_store
 from app.services.vector_store.pgvector_chunk_scanner import execute_pgvector_dense_query
 from app.services.vector_store.pgvector_store import PgVectorStore
 
@@ -196,3 +196,69 @@ def test_pgvector_dense_query_filters_null_embeddings():
         is_pg_dialect=True,
     )
     assert any("embedding IS NOT NULL" in s for s in stmts)
+
+
+def test_review_edge_cases_doc_lexical_exact_hybrid_chroma_and_sqlite_fallback(tmp_path, monkeypatch):
+    # 1. Hybrid doc search with lexical_exact intent still runs Track B hybrid when lexical fallback misses
+    calls = []
+
+    class _DocStore:
+        mode = "postgres"
+
+        def get_capabilities(self):
+            return {"search_modes": ["hybrid", "semantic", "lexical"]}
+
+        def search(self, **kwargs):
+            calls.append(kwargs.get("search_mode"))
+            if kwargs.get("search_mode") == "lexical":
+                return []
+            return [
+                VectorSearchResult(
+                    id="d-hyb", score=0.88, dense_score=0.88, sparse_score=0.0,
+                    payload={"repo": "docs", "doc_type": "doc", "rel_path": "docs/oauth.md", "content": "Bearer flow"},
+                )
+            ]
+
+    with patch("app.services.search.get_vector_store", return_value=_DocStore()), \
+         patch("app.services.search.run_fast_lexical_track", return_value=[]):
+        hits = execute_hybrid_search('"OAuth2 token"', doc_type="doc", search_mode="hybrid", limit=5)
+    assert calls == ["lexical", "hybrid"]
+    assert len(hits) == 1 and hits[0].id == "d-hyb"
+
+    # 2. Sequential embedded Track B failure preserves Track A hits
+    class _FailingEmbeddedStore:
+        mode = "embedded"
+
+        def get_capabilities(self):
+            return {"search_modes": ["hybrid", "semantic", "lexical"]}
+
+        def search(self, **_kwargs):
+            raise RuntimeError("transient embedded failure")
+
+    track_a_hit = VectorSearchResult(
+        id="a1", score=0.75, dense_score=0.0, sparse_score=0.75,
+        payload={"repo": "shop", "doc_type": "code", "rel_path": "a.py", "content": "def foo(): pass"},
+    )
+    with patch("app.services.search.get_vector_store", return_value=_FailingEmbeddedStore()), \
+         patch("app.services.search.run_fast_lexical_track", return_value=[track_a_hit]), \
+         patch("app.services.search._enrich_code_ast_metadata"):
+        safe_hits = execute_hybrid_search("foo bar", doc_type="code", limit=5)
+    assert len(safe_hits) == 1 and safe_hits[0].payload["rel_path"] == "a.py"
+
+    # 3. PgVectorStore dict nested payload doc_type='code' skips embedding & SQLite semantic excludes NULL embeddings
+    db_file = str(tmp_path / "pg_edge.db")
+    db_url = f"sqlite:///{db_file}"
+    monkeypatch.setenv("DATABASE_URL", db_url)
+    engine = get_db_engine(db_url, reset=True)
+    init_db(engine=engine)
+    pg_store = PgVectorStore(engine=engine, collection_name="edge", dimension=3, auto_init=True)
+    with patch("app.services.vector_store.pgvector_store.get_dense_embeddings_batch", side_effect=AssertionError("must not embed")):
+        assert pg_store.upsert_documents([
+            {"id": "c-dict", "text": "def secret(): pass", "payload": {"doc_type": "code", "repo": "r", "rel_path": "s.py"}},
+        ]) is True
+    assert pg_store.upsert_documents([
+        VectorDocument(id="d-vec", text="Real guide", dense_vector=[1.0, 0.0, 0.0], repo="r", doc_type="doc", path="r://g.md", rel_path="g.md"),
+    ]) is True
+    with patch("app.services.vector_store.pgvector_store.get_dense_embedding", return_value=[1.0, 0.0, 0.0]):
+        sem_hits = pg_store.search("Real guide", search_mode="semantic", limit=5)
+    assert [h.id for h in sem_hits] == ["d-vec"]

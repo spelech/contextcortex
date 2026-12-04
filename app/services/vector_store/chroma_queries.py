@@ -24,6 +24,7 @@ def build_chroma_where_filter(
             conditions.append({"doc_type": {"$in": ["doc", "pdf"]}})
         else:
             conditions.append({"doc_type": {"$eq": clean_dt}})
+    conditions.append({"_placeholder": {"$ne": True}})
     if repo:
         conditions.append({"repo": {"$eq": repo.replace("\x00", "")}})
     if language:
@@ -55,7 +56,7 @@ def execute_chroma_search(
     search_mode: str = "semantic",
 ) -> List[VectorSearchResult]:
     clean_query = (query_text or "").replace("\x00", " ").strip()
-    if not clean_query:
+    if not clean_query or doc_type == "code":
         return []
 
     mode = (search_mode or "semantic").lower().strip()

@@ -2,7 +2,7 @@
 
 > **Note:** This document is automatically generated and verified against the live test suite by `scripts/generate_requirements.py` and `tests/backend/test_requirements_sync.py`.
 
-**Test Verification Baseline:** **1449 Automated Tests** (1085 Pytest Backend + 314 Vitest Frontend + 50 Playwright E2E).
+**Test Verification Baseline:** **1450 Automated Tests** (1086 Pytest Backend + 314 Vitest Frontend + 50 Playwright E2E).
 
 ---
 
@@ -1429,10 +1429,11 @@ commit and re-sync, verifying zero duplicate symbols/routes/relationships and in
 - `test_native_postgres_readiness_accepts_initialized_schema`
 - `test_native_postgres_missing_schema_is_sanitized`
 
-#### `tests/test_non_code_only_embeddings.py` (3 tests)
+#### `tests/test_non_code_only_embeddings.py` (4 tests)
 - `test_pipeline_and_stores_skip_dense_embeddings_for_code`
 - `test_qdrant_sparse_only_code_and_zero_query_embeddings_for_code_and_diagnose`
 - `test_pgvector_dense_query_filters_null_embeddings`
+- `test_review_edge_cases_doc_lexical_exact_hybrid_chroma_and_sqlite_fallback`
 
 #### `tests/test_pdf_cache_backends.py` (2 tests)
 - `test_pdf_upload_replacement_persists_cache_and_index`

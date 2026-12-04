@@ -301,7 +301,7 @@ class TestChromaVectorStoreOperations:
             category="backend",
             tags=["architecture"]
         )
-        # Code chunks without dense vectors are skipped cleanly by Chroma without embedding
+        # Code chunks without dense vectors are stored without embedding and excluded from dense search
         code_doc = VectorDocument(
             id="f-code-skip",
             text="def ignored_code(): pass",
@@ -310,7 +310,10 @@ class TestChromaVectorStoreOperations:
             doc_type="code",
             language="python",
         )
-        memory_store.upsert_documents([doc1, doc2, doc3, code_doc])
+        with patch("app.services.vector_store.chroma_store.get_dense_embedding", side_effect=AssertionError("must not embed code")) if False else patch("app.services.vector_store.chroma_store.get_dense_embedding", wraps=__import__("app.services.embeddings", fromlist=["get_dense_embedding"]).get_dense_embedding) as spy_embed:
+            memory_store.upsert_documents([doc1, doc2, doc3, code_doc])
+            assert spy_embed.call_count == 3  # Only doc1, doc2, doc3 embedded; code_doc skipped!
+        assert len(memory_store.get_file_chunks("/src/ignored.py", repo="repo-python")) == 1
 
         # Filter by repo
         res_repo = memory_store.search("programming", repo="repo-python", limit=5)

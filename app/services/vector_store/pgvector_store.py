@@ -100,7 +100,9 @@ class PgVectorStore(VectorStore):
                     k: v for k, v in doc.items()
                     if k not in ("id", "text", "dense_vector", "sparse_indices", "sparse_values", "dense", "sparse")
                 }
-                tags, repo, doc_type = doc.get("tags", []), doc.get("repo"), doc.get("doc_type", "doc")
+                tags = doc.get("tags", [])
+                repo = doc.get("repo")
+                doc_type = doc.get("doc_type") or (payload.get("doc_type") if isinstance(payload, dict) else None) or "doc"
                 path, rel_path, title, folder = doc.get("path"), doc.get("rel_path"), doc.get("title"), doc.get("folder")
                 category, heading, symbol, language = doc.get("category"), doc.get("heading"), doc.get("symbol"), doc.get("language")
                 start_line, end_line = doc.get("start_line"), doc.get("end_line")

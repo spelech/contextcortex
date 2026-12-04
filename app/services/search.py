@@ -58,6 +58,16 @@ def _store_search(store, **kwargs) -> List[VectorSearchResult]:
     return _with_relative_paths(store.search(**kwargs))
 
 
+def _safe_store_search(store, label: str, **kwargs) -> List[VectorSearchResult]:
+    try:
+        return _store_search(store, **kwargs)
+    except ValueError:
+        raise
+    except Exception as exc:
+        logger.error(f"Error executing {label} vector search: {exc}")
+        return []
+
+
 def _enrich_code_ast_metadata(results: List[VectorSearchResult]) -> None:
     """Enriches code hits with AST symbol details (signature, clean kind, ast_symbol_id)."""
     if not results:
@@ -201,11 +211,13 @@ def _execute_single_scope_search(
             category=category, tag=tag, limit=candidate_limit, allow_store_chunk_hydration=True,
         )
         if not track_a and has_store_lexical:
-            track_a = _store_search(
-                store, query_text=clean_query, doc_type=doc_type, repo=repo, language=language,
+            track_a = _safe_store_search(
+                store, "Track A lexical fallback",
+                query_text=clean_query, doc_type=doc_type, repo=repo, language=language,
                 category=category, tag=tag, limit=candidate_limit, dense_weight=0.0, search_mode="lexical",
             )
-            can_query_store = False
+            if mode == "lexical":
+                can_query_store = False
         has_exact_top = bool(track_a and float(track_a[0].score or 0.0) >= 0.85)
         if (len(track_a) >= limit or has_exact_top) and should_early_return_lexical(plan, track_a, doc_type=doc_type, language=language):
             early = strip_internal_metadata(cap_results_per_file(track_a, limit=limit, max_per_file=2))
@@ -213,8 +225,9 @@ def _execute_single_scope_search(
             return early
 
         track_b = (
-            _store_search(
-                store, query_text=clean_query, doc_type=doc_type, repo=repo, language=language,
+            _safe_store_search(
+                store, f"Track B {track_b_mode}",
+                query_text=clean_query, doc_type=doc_type, repo=repo, language=language,
                 category=category, tag=tag, limit=candidate_limit, dense_weight=track_b_weight, search_mode=track_b_mode,
             )
             if can_query_store
@@ -281,8 +294,9 @@ def _execute_single_scope_search(
                 return fallback
             return []
     elif can_query_store:
-        track_b_results = _store_search(
-            store, query_text=clean_query, doc_type=doc_type, repo=repo, language=language,
+        track_b_results = _safe_store_search(
+            store, f"Track B {track_b_mode}",
+            query_text=clean_query, doc_type=doc_type, repo=repo, language=language,
             category=category, tag=tag, limit=candidate_limit, dense_weight=track_b_weight, search_mode=track_b_mode,
         )
 

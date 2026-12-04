@@ -221,7 +221,8 @@ class ChromaVectorStore(VectorStore):
                 return False
 
             ids: List[str] = []
-            embeddings: List[List[float]] = []
+            embeddings: List[Optional[List[float]]] = []
+            placeholder_indices: List[int] = []
             documents_text: List[str] = []
             metadatas: List[Dict[str, Any]] = []
 
@@ -242,19 +243,39 @@ class ChromaVectorStore(VectorStore):
                     dense_vec = doc.dense_vector
                     raw_payload = doc.to_payload()
 
-                if raw_payload.get("doc_type") == "code" and dense_vec is None:
-                    continue
-
-                if dense_vec is None and text:
+                if dense_vec is None and text and raw_payload.get("doc_type") != "code":
                     dense_vec = get_dense_embedding(text)
 
+                if dense_vec is None:
+                    placeholder_indices.append(len(embeddings))
+                    raw_payload["_placeholder"] = True
+                else:
+                    self._placeholder_dim = len(dense_vec)
+
                 ids.append(doc_id)
-                embeddings.append(dense_vec if dense_vec is not None else [0.0] * 384)
+                embeddings.append(dense_vec)
                 documents_text.append(text)
                 metadatas.append(_sanitize_metadata(raw_payload))
 
-            if not ids:
-                return True
+            if placeholder_indices:
+                dim = getattr(self, "_placeholder_dim", None)
+                if not dim:
+                    try:
+                        peek = self.collection.peek(limit=1)
+                        peek_embs = peek.get("embeddings") if isinstance(peek, dict) else None
+                        if peek_embs is not None and len(peek_embs) > 0 and peek_embs[0] is not None:
+                            dim = len(peek_embs[0])
+                    except Exception:
+                        dim = None
+                if not dim:
+                    try:
+                        dim = get_dense_dim()
+                    except Exception:
+                        dim = 384
+                    self._placeholder_dim = dim
+                zero_vec = [0.0] * int(dim)
+                for p_idx in placeholder_indices:
+                    embeddings[p_idx] = list(zero_vec)
 
             effective_batch_size = max(1, batch_size)
             for i in range(0, len(ids), effective_batch_size):

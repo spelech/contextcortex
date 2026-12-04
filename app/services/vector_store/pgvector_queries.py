@@ -78,7 +78,6 @@ def _build_or_tsquery(query_text: str) -> str:
     return " | ".join(seen)
 
 
-
 def _cosine_similarity(vec_a: List[float], vec_b: List[float]) -> float:
     if not vec_a or not vec_b or len(vec_a) != len(vec_b):
         return 0.0
@@ -152,6 +151,9 @@ def _execute_sqlite_fallback_search(
             if tag not in tag_list:
                 continue
 
+        if mode == "semantic" or (mode == "hybrid" and alpha >= 1.0):
+            if not row["embedding"]:
+                continue
         d_score = 0.0
         if query_vec is not None and row["embedding"]:
             try:
